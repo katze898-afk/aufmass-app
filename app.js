@@ -228,6 +228,7 @@ async function render() {
   if (state.view === 'item') return renderItem(v, await A.get(state.arg.a), state.arg.i);
   if (state.view === 'settings') return renderSettings(v);
   if (state.view === 'sketch') return renderSketch(v, await A.get(state.arg.a), state.arg.i, state.arg.k);
+  if (state.view === 'preis') return renderPreis(v, state.arg);
 }
 
 async function renderList(v) {
@@ -237,13 +238,14 @@ async function renderList(v) {
   v.innerHTML = `
     <div class="card">
       ${installEvt ? '<div class="row" style="margin-bottom:10px"><button class="btn" id="inst">⬇ App installieren</button></div>' : ''}
-      <div class="row"><button class="btn" id="new">+ Neues Aufmaß</button><button class="btn sec" id="sync">Hochladen (${open})</button><button class="btn sec" id="set">Einstellungen</button></div>
+      <div class="row"><button class="btn" id="new">+ Neues Aufmaß</button><button class="btn sec" id="rp">Richtpreis</button><button class="btn sec" id="sync">Hochladen (${open})</button><button class="btn sec" id="set">Einstellungen</button></div>
     </div>
     <div class="card list">${all.length ? all.map(a => `
       <div class="item" data-id="${a.id}"><div class="t"><b>${esc(projName(a) || 'ohne Projekt')}</b><div class="muted">${fmtDate(a.created)} · ${a.items.length} Positionen</div></div>
       <span class="badge ${a.status === 'hochgeladen' ? 'done' : 'open'}">${a.status === 'hochgeladen' ? 'in OneNote' : 'offen'}</span></div>`).join('') : '<div class="muted">Noch keine Aufmaße.</div>'}
     </div>`;
   $('#new').onclick = async () => { const a = { id: uid(), created: Date.now(), projekt: null, projektText: '', notiz: '', items: [], status: 'offen' }; await A.put(a); go('aufmass', a.id); };
+  $('#rp').onclick = () => go('preis', null);
   $('#sync').onclick = () => uploadAll(false);
   $('#set').onclick = () => go('settings');
   if ($('#inst')) $('#inst').onclick = async () => { installEvt.prompt(); await installEvt.userChoice; installEvt = null; render(); };
@@ -280,6 +282,11 @@ async function renderAufmass(v, a) {
       <label>Raum</label><input id="raum" list="raeume" value="${esc(raeume[raeume.length - 1] || '')}" placeholder="z. B. Küche, Flur EG"><datalist id="raeume">${raeume.map(r => `<option value="${esc(r)}">`).join('')}</datalist>
       <div class="row" style="margin-top:10px">${Object.entries(TYPES).map(([k, t]) => `<button class="btn sec" data-t="${k}">${t.name}</button>`).join('')}</div>
     </div>
+    <div class="card"><h2>Idee und Richtpreis</h2>
+      <label>Kundenwunsch, Stil, Material, Farbe, Budget</label><textarea id="wunsch" placeholder="z. B. grifflose Küche Eiche hell, Insel, Budget ca. 30.000 €">${esc(a.wunsch || '')}</textarea>
+      <div class="row" style="margin-top:10px"><button class="btn sec" id="rpa">Richtpreis rechnen${a.richtpreis && a.richtpreis.zeilen && a.richtpreis.zeilen.length ? ' ✓' : ''}</button></div>
+      <label style="display:flex;gap:10px;align-items:center;font-size:17px;color:inherit;margin-top:12px"><input type="checkbox" id="ff" style="width:26px;height:26px" ${a.feuerfrei ? 'checked' : ''}> <b>Feuer frei</b>&nbsp;<span class="muted">– Büro-PC macht nach dem Hochladen Angebot und Entwurfsbilder</span></label>
+    </div>
     <div class="card row"><button class="btn" id="up">In OneNote hochladen</button><button class="btn sec" id="share">Als Datei teilen</button><button class="btn del" id="del">Aufmaß löschen</button></div>`;
   const save = () => A.put(a);
   const sel = $('#proj');
@@ -287,6 +294,9 @@ async function renderAufmass(v, a) {
   sel.onchange = () => { const p = projects.find(x => x.id === sel.value); a.projekt = p ? { id: p.id, name: p.name } : null; $('#title').textContent = projName(a) || 'Neues Aufmaß'; save(); };
   $('#ptext').onchange = e => { a.projektText = e.target.value.trim(); save(); };
   $('#anotiz').onchange = e => { a.notiz = e.target.value; save(); };
+  $('#wunsch').onchange = e => { a.wunsch = e.target.value; save(); };
+  $('#ff').onchange = e => { a.feuerfrei = e.target.checked; save(); };
+  $('#rpa').onclick = () => go('preis', a.id);
   v.querySelectorAll('[data-t]').forEach(b => b.onclick = async () => {
     const t = b.dataset.t, raum = $('#raum').value.trim();
     const n = a.items.filter(i => i.type === t && (i.raum || '') === raum).length + 1;
@@ -508,6 +518,8 @@ function pageHtml(a, withImgs) {
   const html = `<!DOCTYPE html><html><head><title>${esc(title)}</title><meta name="created" content="${new Date(a.created).toISOString()}"/></head><body>
     <p style="font-family:Arial;font-size:14pt;color:#80BD01"><b>Schreinerei Patrick Weiss – Aufmaß</b></p>
     <p style="font-family:Arial;font-size:11pt">Projekt: <b>${esc(projName(a) || '–')}</b><br/>Datum: ${fmtDate(a.created)}${settings.name ? '<br/>Aufgenommen von: ' + esc(settings.name) : ''}</p>
+    ${a.feuerfrei ? '<p style="font-family:Arial;font-size:14pt;color:#c62828"><b>FEUER FREI</b></p>' : ''}
+    ${a.wunsch ? `<p style="font-family:Arial;font-size:11pt"><b>Kundenwunsch:</b><br/>${esc(a.wunsch).replace(/\n/g, '<br/>')}</p>` : ''}
     ${a.notiz ? `<p style="font-family:Arial;font-size:11pt">${esc(a.notiz).replace(/\n/g, '<br/>')}</p>` : ''}
     ${body}</body></html>`;
   return { html, parts, title };
