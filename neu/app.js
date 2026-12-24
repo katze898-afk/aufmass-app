@@ -20,21 +20,27 @@ const BL = {
   anschluss: { n: 'Anschlüsse',  f: [['Wx', 'Wasser ab Wand'], ['Wh', 'Wasser Höhe'], ['Ex', 'Herd ab Wand'], ['Sh', 'Steckdose Höhe']] },
   tuer:      { n: 'Innentür',    f: [['B', 'Breite'], ['H', 'Höhe ab OFF'], ['W', 'Wandstärke']], ans: true },
   tuerliste: { n: 'Zimmertüren', f: [] },
+  fensterliste: { n: 'Fenster', f: [] },
   fenster:   { n: 'Fenster',     f: [['B', 'Breite'], ['H', 'Höhe'], ['Br', 'Brüstung'], ['Lt', 'Laibung']], ans: true },
   boden:     { n: 'Bodenfläche', f: [['L', 'Länge'], ['B', 'Breite'], ['T', 'Türen abziehen']] },
   frei:      { n: 'Freies Maß',  f: [['M1', 'Maß 1'], ['M2', 'Maß 2'], ['M3', 'Maß 3']] },
 };
 // Schnelltasten je Ordner; gilt auch für eigene Namen wie „Fenster OG“
-const ART = { Küche: ['wand', 'nische', 'anschluss'], Flur: ['wand', 'nische', 'tuerliste'], Fenster: ['fenster'], Boden: ['boden', 'raum'], Tür: ['tuerliste'], Bad: ['wand', 'nische', 'anschluss'], Treppe: ['raum'] };
-const ALLE = ['raum', 'wand', 'nische', 'tuerliste', 'fenster', 'boden'];
-// Türliste nach Patricks Vorlage „Zimmertüren Aufmaß“: eine Zeile je Tür
-const TL_MASS = [['RB', 'R-Breite'], ['RH', 'R-Höhe'], ['RW', 'R-Wand']];
-const TL_VOR = [['st', 'Stockwerk', ['UG', 'EG', '1 OG', '2 OG', '3 OG', 'DG']], ['ra', 'Raum', ['Wohnen', 'Flur', 'WC', 'Bad', 'Küche', 'Büro', 'Kind 1', 'Kind 2', 'Schlaf', 'HWR', 'Technik', 'Abstell']]];
-const TL_NACH = [['din', 'DIN', ['Links', 'Rechts']], ['an', 'Anschlag', ['Innen', 'Außen']], ['sl', 'Schließung', ['BB', 'WC', 'PZ', 'NV']]];
-const EIGENE = ['st', 'ra', 'sl']; // hier sind eigene Werte erlaubt
-const neueTuer = vor => ({ id: uid(), v: {}, w: vor ? { st: vor.w.st } : {}, bez: '', info: '', b: [] });
-const tuerLeer = z => !Object.keys(z.v).length && !z.bez && !z.info && !z.b.length && !Object.entries(z.w).some(([k, x]) => k !== 'st' && x);
-const posStart = (d, e) => { let n = 1; for (const x of d.e) { if (x.id === e.id) break; if (x.t === 'tuerliste') n += x.z.length; } return n; }; // POS läuft im Ordner durch
+const ART = { Küche: ['wand', 'nische', 'anschluss'], Flur: ['wand', 'nische', 'tuerliste'], Fenster: ['fensterliste'], Boden: ['boden', 'raum'], Tür: ['tuerliste'], Bad: ['wand', 'nische', 'anschluss'], Treppe: ['raum'] };
+const ALLE = ['raum', 'wand', 'nische', 'tuerliste', 'fensterliste', 'boden'];
+// Listen: eine Zeile je POS. Zimmertüren nach Patricks Vorlage „Zimmertüren Aufmaß“, Fenster gleich aufgebaut
+const VORN = [['st', 'Stockwerk', ['UG', 'EG', '1 OG', '2 OG', '3 OG', 'DG']], ['ra', 'Raum', ['Wohnen', 'Flur', 'WC', 'Bad', 'Küche', 'Büro', 'Kind 1', 'Kind 2', 'Schlaf', 'HWR', 'Technik', 'Abstell']]];
+const LISTE = {
+  tuerliste: { ein: 'Tür', aus: 'Ausführung Türen', vor: VORN, mass: [['RB', 'R-Breite'], ['RH', 'R-Höhe'], ['RW', 'R-Wand']],
+    nach: [['din', 'DIN', ['Links', 'Rechts']], ['an', 'Anschlag', ['Innen', 'Außen']], ['sl', 'Schließung', ['BB', 'WC', 'PZ', 'NV']]] },
+  fensterliste: { ein: 'Fenster', aus: 'Ausführung Fenster', vor: VORN, mass: [['RB', 'R-Breite'], ['RH', 'R-Höhe'], ['BR', 'Brüstung'], ['LT', 'Laibung']],
+    nach: [['oe', 'Öffnung', ['DK links', 'DK rechts', '2-flügelig', 'Fest', 'Kipp', 'Fenstertür', 'PSK', 'HST', 'Haustür']], ['so', 'Sonnenschutz', ['Ohne', 'Rollladen', 'Raffstore', 'Textil']], ['fb', 'Fensterbank', ['Innen', 'Außen', 'Beide', 'Keine']]],
+    egal: (z, k) => k === 'BR' && ['Fenstertür', 'PSK', 'HST', 'Haustür'].includes(z.w.oe) }, // bodentief: keine Brüstung nötig
+};
+const EIGENE = ['st', 'ra', 'sl', 'oe', 'so']; // hier sind eigene Werte erlaubt
+const neueZeile = vor => ({ id: uid(), v: {}, w: vor ? { st: vor.w.st } : {}, bez: '', info: '', b: [] });
+const zeileLeer = z => !Object.keys(z.v).length && !z.bez && !z.info && !z.b.length && !Object.entries(z.w).some(([k, x]) => k !== 'st' && x);
+const posStart = (d, e) => { let n = 1; for (const x of d.e) { if (x.id === e.id) break; if (x.t === e.t) n += x.z.length; } return n; }; // POS läuft im Ordner durch
 const tasten = n => { const k = Object.keys(ART).find(a => n.toLowerCase().includes(a.toLowerCase())); return k ? ART[k] : ALLE; };
 
 // ---------- Hilfen ----------
@@ -412,7 +418,8 @@ const linien = b => b.shapes.filter(s => s.t === 'line');
 const skText = b => linien(b).filter(s => s.mm != null).map(s => `${s.n} = ${fmtMM(s.mm)}`).join(', ');
 const blName = (d, e) => { if (e.name) return e.name; const g = d.e.filter(x => x.t === e.t), n = g.indexOf(e) + 1; return (e.t === 'bild' ? (e.p.bg ? 'Bild' : 'Skizze') : e.t === 'notiz' ? 'Notiz' : BL[e.t].n) + (g.length > 1 ? ' ' + n : ''); };
 function hinweise(e) {
-  if (e.t === 'tuerliste') return e.z.map((z, i) => [posStart(o, e) + i, TL_MASS.filter(([k]) => z.v[k] == null).map(x => x[1])]).filter(([, f]) => f.length && f.length < 3).map(([n, f]) => ['w', `POS ${n}: ${f.join(', ')} fehlt`]);
+  const L = LISTE[e.t];
+  if (L) return e.z.filter(z => Object.keys(z.v).length).map(z => [posStart(o, e) + e.z.indexOf(z), L.mass.filter(([k]) => z.v[k] == null && !(L.egal && L.egal(z, k))).map(x => x[1])]).filter(([, f]) => f.length).map(([n, f]) => ['w', `POS ${n}: ${f.join(', ')} fehlt`]);
   const f = BL[e.t].f, v = e.v, out = [];
   const sp = (ks, w) => { const a = ks.map(k => v[k]).filter(Boolean); if (a.length > 1) { const d = Math.max(...a) - Math.min(...a); if (d > 5) out.push(['w', `${w} ${d} mm unterschiedlich, kleinstes Maß ${Math.min(...a)} mm`]); } };
   if (e.t === 'nische') { sp(['Bo', 'Bm', 'Bu'], 'Breite'); sp(['Hl', 'Hm', 'Hr'], 'Höhe'); }
@@ -423,20 +430,20 @@ function hinweise(e) {
 }
 const hinHtml = e => hinweise(e).map(([a, t]) => `<div class="hin ${a}">${esc(t)}</div>`).join('');
 function listeHtml(e) {
-  const n0 = posStart(o, e), wahl = (z, [k, n, l]) => { const w = z.w[k] || '', alle = [...new Set([...l, ...e.z.map(x => x.w[k]).filter(Boolean)])]; return `<td><select data-w="${k}" aria-label="${n}"><option value="">–</option>${alle.map(x => `<option ${x === w ? 'selected' : ''}>${esc(x)}</option>`).join('')}${EIGENE.includes(k) ? '<option value="+">Eigener…</option>' : ''}</select></td>`; };
-  return `<div class="felder kopf"><label class="f">Ausführung Türen<input data-kf="aus" value="${esc(e.kopf.aus)}"></label><label class="f">Sonder<input data-kf="so" value="${esc(e.kopf.so)}"></label></div>
-    <div class="tlr"><table class="tl"><thead><tr><th>POS</th><th>Bezeichnung</th>${TL_VOR.map(x => `<th>${x[1]}</th>`).join('')}${TL_MASS.map(x => `<th>${x[1]}</th>`).join('')}${TL_NACH.map(x => `<th>${x[1]}</th>`).join('')}<th>Info</th><th>Bilder</th><th></th></tr></thead><tbody>
-    ${e.z.map((z, i) => `<tr data-r="${z.id}"><td class="pos">${n0 + i}</td><td><input data-tx="bez" aria-label="Bezeichnung" value="${esc(z.bez)}"></td>${TL_VOR.map(x => wahl(z, x)).join('')}
-      ${TL_MASS.map(([k, n]) => `<td class="f"><input data-k="${k}" inputmode="decimal" autocomplete="off" aria-label="${n}" value="${fmtMM(z.v[k])}"></td>`).join('')}${TL_NACH.map(x => wahl(z, x)).join('')}
-      <td><input data-tx="info" aria-label="Info" value="${esc(z.info)}"></td><td class="bi">${z.b.map(b => `<button data-zb="${b.id}" aria-label="Bild öffnen"><img src="${b.p.png}" alt=""></button>`).join('')}<button class="plus" data-zneub="1">Bild +</button></td><td><button class="x" data-zdel="1" aria-label="Tür löschen">✕</button></td></tr>`).join('')}</tbody></table></div>
-    <button class="btn" data-zneu="1">Nächste Tür</button><div class="hinw">${hinHtml(e)}</div>`;
+  const L = LISTE[e.t], n0 = posStart(o, e), wahl = (z, [k, n, l]) => { const w = z.w[k] || '', alle = [...new Set([...l, ...e.z.map(x => x.w[k]).filter(Boolean)])]; return `<td><select data-w="${k}" aria-label="${n}"><option value="">–</option>${alle.map(x => `<option ${x === w ? 'selected' : ''}>${esc(x)}</option>`).join('')}${EIGENE.includes(k) ? '<option value="+">Eigener…</option>' : ''}</select></td>`; };
+  return `<div class="felder kopf"><label class="f">${L.aus}<input data-kf="aus" value="${esc(e.kopf.aus)}"></label><label class="f">Sonder<input data-kf="so" value="${esc(e.kopf.so)}"></label></div>
+    <div class="tlr"><table class="tl"><thead><tr><th>POS</th><th>Bezeichnung</th>${L.vor.map(x => `<th>${x[1]}</th>`).join('')}${L.mass.map(x => `<th>${x[1]}</th>`).join('')}${L.nach.map(x => `<th>${x[1]}</th>`).join('')}<th>Info</th><th>Bilder</th><th></th></tr></thead><tbody>
+    ${e.z.map((z, i) => `<tr data-r="${z.id}"><td class="pos">${n0 + i}</td><td><input data-tx="bez" aria-label="Bezeichnung" value="${esc(z.bez)}"></td>${L.vor.map(x => wahl(z, x)).join('')}
+      ${L.mass.map(([k, n]) => `<td class="f"><input data-k="${k}" inputmode="decimal" autocomplete="off" aria-label="${n}" value="${fmtMM(z.v[k])}"></td>`).join('')}${L.nach.map(x => wahl(z, x)).join('')}
+      <td><input data-tx="info" aria-label="Info" value="${esc(z.info)}"></td><td class="bi">${z.b.map(b => `<button data-zb="${b.id}" aria-label="Bild öffnen"><img src="${b.p.png}" alt=""></button>`).join('')}<button class="plus" data-zneub="1">Bild +</button></td><td><button class="x" data-zdel="1" aria-label="${L.ein} löschen">✕</button></td></tr>`).join('')}</tbody></table></div>
+    <button class="btn" data-zneu="1">${L.ein === 'Tür' ? 'Nächste' : 'Nächstes'} ${L.ein}</button><div class="hinw">${hinHtml(e)}</div>`;
 }
 const subText = () => `${esc(p.nr || 'ohne Nummer')}, ${stand(o)}${o.url ? ` · <a href="${esc(o.url)}" target="_blank" rel="noopener">OneNote öffnen</a>` : ''}`;
 function malBlatt() {
   aktiv(null); document.body.classList.remove('voll');
   const b = $('#blatt'), l = $('#leiste'); l.innerHTML = '';
   if (!o) { b.innerHTML = p ? `<h1>${esc(p.name)}</h1><p class="leer">${os.length ? 'Wähle einen Ordner.' : 'Noch kein Ordner. Leg einen an, zum Beispiel Küche, oder gib einen eigenen Namen ein.'}</p>` : '<h1>Aufmaß</h1><p class="leer">Wähle ein Projekt oder leg ein neues an.</p>'; return; }
-  const liste = o.e.some(e => e.t === 'tuerliste');
+  const liste = o.e.some(e => LISTE[e.t]);
   document.body.classList.toggle('voll', liste && lsGet('voll') !== '0');
   b.innerHTML = `<div class="sph"><h1>${esc(o.name)}</h1>${liste ? `<button class="x nurbreit" id="voll">${lsGet('voll') === '0' ? 'Ganze Breite' : 'Projekte einblenden'}</button>` : ''}<button class="x" id="oedit">Umbenennen</button><button class="x" id="oteil">Teilen</button><button class="x" id="odel">Löschen</button></div><p class="sub" id="sub">${subText()}</p>`
     + (o.e.length ? '' : '<p class="leer">Leeres Blatt. Tippe unten auf ein Aufmaßblatt oder auf Foto und miss los.</p>')
@@ -444,7 +451,7 @@ function malBlatt() {
       let c;
       if (e.t === 'notiz') c = `<textarea data-x="1" placeholder="Notiz">${esc(e.x)}</textarea>`;
       else if (e.t === 'bild') c = `<button class="bild" data-bild="1"><img src="${e.p.png}" alt="${esc(blName(o, e))}"><span>Zeichnen und messen</span></button>${skText(e.p) ? `<div class="hin r">${esc(skText(e.p))}</div>` : ''}`;
-      else if (e.t === 'tuerliste') c = listeHtml(e);
+      else if (LISTE[e.t]) c = listeHtml(e);
       else c = `<div class="felder">${BL[e.t].f.map(([k, n]) => `<label class="f">${n}<span><input data-k="${k}" inputmode="decimal" autocomplete="off" value="${fmtMM(e.v[k])}">mm</span></label>`).join('')}
         ${BL[e.t].ans ? `<label class="f">Anschlag<select data-ans="1"><option value="">–</option>${['links', 'rechts', 'zweiflügelig', 'Schiebetür'].map(x => `<option ${e.ans === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>` : ''}</div>
         <div class="hinw">${hinHtml(e)}</div><input class="bem" data-x="1" placeholder="Bemerkung" value="${esc(e.x)}">`;
@@ -501,11 +508,11 @@ document.addEventListener('click', async ev => {
   else if (t.id === 'inst') { const i = installEvt; installEvt = null; i.prompt(); await i.userChoice; malProjekte(); }
   else if (D.a === 'skizze') oeffneBild({ t: 'bild', p: { bg: null, shapes: [], png: '' } });
   else if (D.a === 'notiz') { const [, el] = await neuerEintrag({ t: 'notiz' }); el.querySelector('textarea').focus(); }
-  else if (D.a) { const [, el] = await neuerEintrag(D.a === 'tuerliste' ? { t: D.a, kopf: { aus: '', so: '' }, z: [neueTuer()] } : { t: D.a, v: {}, ans: '' }); const f = el.querySelector('input[data-k]'); aktiv(f); if (!laserOn().length) f.focus({ preventScroll: true }); }
+  else if (D.a) { const [, el] = await neuerEintrag(LISTE[D.a] ? { t: D.a, kopf: { aus: '', so: '' }, z: [neueZeile()] } : { t: D.a, v: {}, ans: '' }); const f = el.querySelector('input[data-k]'); aktiv(f); if (!laserOn().length) f.focus({ preventScroll: true }); }
   else if (D.bild) oeffneBild(e);
   else if (t.id === 'voll') { lsSet('voll', lsGet('voll') === '0' ? null : '0'); malBlatt(); }
-  else if (D.zneu) { const z = neueTuer(e.z[e.z.length - 1]); e.z.push(z); await geaendert(e); malBlatt(); const f = document.querySelector(`[data-r="${z.id}"] input[data-k]`); aktiv(f); f.closest('tr').scrollIntoView({ block: 'center' }); if (!laserOn().length) f.focus({ preventScroll: true }); }
-  else if (D.zdel) { const z = zeile(t, e), n = posStart(o, e) + e.z.indexOf(z); if (tuerLeer(z) || await frage(`POS ${n} löschen?`, [], 'Löschen', 'Maße und Bilder dieser Tür gehen verloren. Die Türen danach rücken auf.')) { e.z.splice(e.z.indexOf(z), 1); await geaendert(e); malBlatt(); } }
+  else if (D.zneu) { const z = neueZeile(e.z[e.z.length - 1]); e.z.push(z); await geaendert(e); malBlatt(); const f = document.querySelector(`[data-r="${z.id}"] input[data-k]`); aktiv(f); f.closest('tr').scrollIntoView({ block: 'center' }); if (!laserOn().length) f.focus({ preventScroll: true }); }
+  else if (D.zdel) { const z = zeile(t, e), n = posStart(o, e) + e.z.indexOf(z); if (zeileLeer(z) || await frage(`POS ${n} löschen?`, [], 'Löschen', 'Maße und Bilder dieser POS gehen verloren. Die folgenden rücken auf.')) { e.z.splice(e.z.indexOf(z), 1); await geaendert(e); malBlatt(); } }
   else if (D.zb) { const z = zeile(t, e); oeffneBild(z.b.find(b => b.id === D.zb), false, { e, z }); }
   else if (D.zneub) bildWahl({ e, z: zeile(t, e) });
   else if (D.del) { if (await frage(blName(o, e) + ' löschen?', [], 'Löschen', e.um ? 'In OneNote bleibt der Eintrag stehen.' : 'Das lässt sich nicht rückgängig machen.')) { o.e.splice(o.e.indexOf(e), 1); await geaendert(null); malBlatt(); } }
@@ -521,7 +528,7 @@ document.addEventListener('change', async ev => {
   const t = ev.target, D = t.dataset;
   if (t.id === 'foto' || t.id === 'galerie') { const f = t.files[0]; t.value = ''; if (!f) return; try { const d = await shrink(f); oeffneBild({ t: 'bild', p: { bg: d, shapes: [], png: d } }, true); } catch { toast('Bild konnte nicht gelesen werden', 4000); } return; }
   const e = imBlatt(ev); if (!e) return;
-  if (e.t === 'tuerliste' && !D.name) {
+  if (LISTE[e.t] && !D.name) {
     if (D.kf) e.kopf[D.kf] = t.value.trim();
     else {
       const z = zeile(t, e);
@@ -545,7 +552,7 @@ document.addEventListener('change', async ev => {
 
 // ---------- Bild und Skizze: Maßlinien ziehen, dann messen ----------
 const COLORS = ['#d32f2f', '#111111', '#1565c0', '#ffffff'];
-async function oeffneBild(e, sofortSichern, wo) { // wo = { e: Türliste, z: Zeile } bei Bildern zu einer POS
+async function oeffneBild(e, sofortSichern, wo) { // wo = { e: Liste, z: Zeile } bei Bildern zu einer POS
   const d = o; // Ordner festhalten
   const wohin = wo ? wo.z.b : d.e, traeger = wo ? wo.e : e;
   if (!wohin.includes(e)) { e.id = uid(); if (!wo) e.x = ''; if (sofortSichern) { wohin.push(e); await geaendert(traeger, d); malBlatt(); } }
@@ -697,10 +704,11 @@ const TD = 'style="border:1px solid #bbb;padding:4px 8px;font-family:Arial;font-
 function eintragHtml(d, e, bildSrc) {
   const h = `<h3 style="font-family:Arial;color:#4f7500">${esc(blName(d, e))}${e.um ? ` (geändert ${fmtDate(e.m)})` : ''}</h3>`, br = s => esc(s).replace(/\n/g, '<br/>'), pg = s => `<p style="font-family:Arial;font-size:11pt">${s}</p>`;
   if (e.t === 'notiz') return h + pg(br(e.x));
-  if (e.t === 'tuerliste') {
-    const n0 = posStart(d, e), sp = ['POS', 'Bezeichnung', ...TL_VOR.map(x => x[1]), ...TL_MASS.map(x => x[1]), ...TL_NACH.map(x => x[1]), 'Info'], zl = (a, f) => `<tr>${a.map(x => `<td ${TD}>${f ? '<b>' + esc(x) + '</b>' : esc(x)}</td>`).join('')}</tr>`;
-    return h + (e.kopf.aus ? pg('Ausführung Türen: <b>' + esc(e.kopf.aus) + '</b>') : '') + (e.kopf.so ? pg('Sonder: ' + esc(e.kopf.so)) : '')
-      + `<table style="border-collapse:collapse">${zl(sp, true)}${e.z.map((z, i) => zl([n0 + i, z.bez, ...TL_VOR.map(x => z.w[x[0]] || ''), ...TL_MASS.map(x => fmtMM(z.v[x[0]])), ...TL_NACH.map(x => z.w[x[0]] || ''), z.info])).join('')}</table>` + pg('Maße in mm')
+  const L = LISTE[e.t];
+  if (L) {
+    const n0 = posStart(d, e), sp = ['POS', 'Bezeichnung', ...L.vor.map(x => x[1]), ...L.mass.map(x => x[1]), ...L.nach.map(x => x[1]), 'Info'], zl = (a, f) => `<tr>${a.map(x => `<td ${TD}>${f ? '<b>' + esc(x) + '</b>' : esc(x)}</td>`).join('')}</tr>`;
+    return h + (e.kopf.aus ? pg(L.aus + ': <b>' + esc(e.kopf.aus) + '</b>') : '') + (e.kopf.so ? pg('Sonder: ' + esc(e.kopf.so)) : '')
+      + `<table style="border-collapse:collapse">${zl(sp, true)}${e.z.map((z, i) => zl([n0 + i, z.bez, ...L.vor.map(x => z.w[x[0]] || ''), ...L.mass.map(x => fmtMM(z.v[x[0]])), ...L.nach.map(x => z.w[x[0]] || ''), z.info])).join('')}</table>` + pg('Maße in mm')
       + (bildSrc === 'inline' ? posBilder(d, e).map(b => b.html(b.png)).join('') : '');
   }
   if (e.t === 'bild') return h + `<img src="${bildSrc}" width="640"/>` + (skText(e.p) ? pg(`<b>${esc(skText(e.p))}</b> mm`) : '');
@@ -723,9 +731,9 @@ async function hochladen(d, laut) {
   try {
     while (offen(d)) {
       const teil = []; let bilder = 0; // OneNote nimmt je Aufruf nur wenige Bilder an
-      for (const e of d.e) if (e.m !== e.um) { if (e.t === 'tuerliste') { if (!teil.length) teil.push(e); break; } if (e.t === 'bild' && ++bilder > 4) break; teil.push(e); }
+      for (const e of d.e) if (e.m !== e.um) { if (LISTE[e.t]) { if (!teil.length) teil.push(e); break; } if (e.t === 'bild' && ++bilder > 4) break; teil.push(e); }
       const fd = new FormData(), m = teil.map(e => e.m), fotos = [];
-      const tl = teil[0].t === 'tuerliste' ? teil[0] : null, ab = tl && tl.hoch && tl.hoch.m === tl.m ? tl.hoch.n : 0, alleB = tl ? posBilder(d, tl) : []; // Türliste einzeln, Bilder zu je 4
+      const tl = LISTE[teil[0].t] ? teil[0] : null, ab = tl && tl.hoch && tl.hoch.m === tl.m ? tl.hoch.n : 0, alleB = tl ? posBilder(d, tl) : []; // Liste einzeln, Bilder zu je 4
       const inhalt = tl ? (ab ? '' : eintragHtml(d, tl)) + alleB.slice(ab, ab + 4).map(b => { fotos.push(b.png); return b.html('name:bild' + fotos.length); }).join('') : teil.map(e => { if (e.t === 'bild') fotos.push(e.p.png); return eintragHtml(d, e, 'name:bild' + fotos.length); }).join('');
       const anhang = () => fotos.forEach((b, i) => fd.append('bild' + (i + 1), dataUrlBlob(b), `bild${i + 1}.jpg`));
       if (!d.page) {
@@ -756,7 +764,7 @@ async function alleHochladen(laut) {
   if (laut) toast(n ? `${gut} von ${n} Ordnern hochgeladen` : 'Nichts offen', 4000);
 }
 async function teilen() {
-  const html = `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Aufmaß ${esc(o.name)}</title><style>img{max-width:100%;height:auto}</style></head><body>${seitenKopf(o, p)}${o.e.map(e => eintragHtml(o, { ...e, um: null, name: blName(o, e) }, e.t === 'tuerliste' ? 'inline' : e.p && e.p.png)).join('')}</body></html>`;
+  const html = `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Aufmaß ${esc(o.name)}</title><style>img{max-width:100%;height:auto}</style></head><body>${seitenKopf(o, p)}${o.e.map(e => eintragHtml(o, { ...e, um: null, name: blName(o, e) }, LISTE[e.t] ? 'inline' : e.p && e.p.png)).join('')}</body></html>`;
   const titel = `Aufmaß ${p.name} ${o.name}`, file = new File([html], titel.replace(/[^\wäöüÄÖÜß .-]/g, '_') + '.html', { type: 'text/html' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: titel }); } catch {} }
   else { const u = URL.createObjectURL(file), l = document.createElement('a'); l.href = u; l.download = file.name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
