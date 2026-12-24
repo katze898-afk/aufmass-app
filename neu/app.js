@@ -555,8 +555,8 @@ async function oeffneBild(e, sofortSichern) {
     ctx.font = `bold ${fs}px Arial`; const b = ctx.measureText(s.s).width; return Math.hypot(Math.max(s.p[0] - q[0], 0, q[0] - s.p[0] - b), Math.max(Math.abs(q[1] - s.p[1]) - fs / 2, 0));
   };
   const inSchild = (s, q) => { if (s.t !== 'line') return false; const m = schildBox(s), x = q[0] - m.x, y = q[1] - m.y, c = Math.cos(m.w), n = Math.sin(m.w); return Math.abs(x * c + y * n) <= m.b / 2 && Math.abs(y * c - x * n) <= m.h / 2; };
-  function treffer(q, nur, alles) { // -> { i, teil }: a/b = Endpunkt, schild = Beschriftung, ganz = alles
-    const r = 24 * k(), kand = bild.shapes.map((s, i) => i).filter(i => nur == null ? alles || bild.shapes[i].t === 'line' : i === nur);
+  function treffer(q, nur, alles, r = 24 * k()) { // -> { i, teil }: a/b = Endpunkt, schild = Beschriftung, ganz = alles
+    const kand = bild.shapes.map((s, i) => i).filter(i => nur == null ? alles || bild.shapes[i].t === 'line' : i === nur);
     const ende = i => { const s = bild.shapes[i]; if (!s.a) return null; const da = Math.hypot(q[0] - s.a[0], q[1] - s.a[1]), db = Math.hypot(q[0] - s.b[0], q[1] - s.b[1]); return Math.min(da, db) <= r && Math.min(da, db) < Math.max(da, db) * 0.55 ? (da < db ? 'a' : 'b') : null; };
     const zahl = [...kand].reverse().find(i => inSchild(bild.shapes[i], q)); if (zahl != null && !(sel === zahl && ende(zahl) && abstand(bild.shapes[zahl], q) < fs * 0.5)) return { i: zahl, teil: 'schild' };
     if (kand.includes(sel) && ende(sel)) return { i: sel, teil: ende(sel) };
@@ -567,7 +567,7 @@ async function oeffneBild(e, sofortSichern) {
     ev.preventDefault(); if (cur || zug) return; const q = pt(ev);
     if (werkzeug === 'text') { const r = await frage('Text einfügen', [['s', 'Text', '']], 'Einfügen'); if (r && r.s) { merken(); bild.shapes.push({ t: 'text', p: q, s: r.s, c: farbe }); malen(); } return; }
     pid = ev.pointerId; try { cv.setPointerCapture(pid); } catch {}
-    const g = werkzeug === 'edit' ? treffer(q, null, true) : werkzeug === 'line' && griff && sel >= 0 ? treffer(q, sel) : null;
+    const g = werkzeug === 'edit' ? treffer(q, null, true) : werkzeug === 'line' ? (griff && sel >= 0 && treffer(q, sel)) || treffer(q, null, false, 16 * k()) : null; // auf einer Linie angesetzt = diese Linie anfassen, nie neu zeichnen
     if (g) { zug = { ...g, q, alt: JSON.parse(JSON.stringify(bild.shapes[g.i])), los: false }; return; }
     if (werkzeug === 'edit') { waehle(-1); return; }
     cur = werkzeug === 'pen' ? { t: 'pen', pts: [q], c: farbe } : { t: werkzeug, a: q, b: q, c: farbe, ...(werkzeug === 'line' ? { n: buchstabe(), mm: null } : {}) };
@@ -576,7 +576,7 @@ async function oeffneBild(e, sofortSichern) {
     if (ev.pointerId !== pid) return; const q = pt(ev);
     if (zug) {
       const dx = q[0] - zug.q[0], dy = q[1] - zug.q[1], s = bild.shapes[zug.i], a = zug.alt, plus = p => [p[0] + dx, p[1] + dy];
-      if (!zug.los) { if (Math.hypot(dx, dy) < 5 * k()) return; merken(); zug.los = true; if (sel !== zug.i || !griff) waehle(zug.i, true, false); }
+      if (!zug.los) { if (Math.hypot(dx, dy) < 8 * k()) return; merken(); zug.los = true; if (sel !== zug.i || !griff) waehle(zug.i, true, false); }
       if (zug.teil === 'schild') s.l = plus(a.l || [0, 0]);
       else if (zug.teil === 'ganz') { if (a.pts) s.pts = a.pts.map(plus); else if (a.p) s.p = plus(a.p); else { s.a = plus(a.a); s.b = plus(a.b); } }
       else s[zug.teil] = plus(a[zug.teil]); // Ende ziehen: Länge ändern und drehen
@@ -588,8 +588,8 @@ async function oeffneBild(e, sofortSichern) {
     if (ev.pointerId !== pid) return;
     if (zug) { const z = zug; zug = null; if (!z.los) waehle(z.i, true); else malen(); return; }
     if (!cur) return; const c = cur; cur = null;
-    // Antippen = Linie wählen. Die Grenze gilt am Bildschirm (6 Punkte), damit auch kurze Maßlinien bleiben
-    if (c.t === 'pen' ? c.pts.length < 3 : Math.hypot(c.b[0] - c.a[0], c.b[1] - c.a[1]) < 6 * k()) { const t = treffer(c.t === 'pen' ? c.pts[0] : c.a); waehle(t ? t.i : -1, true); return; }
+    // Antippen = Linie wählen. Die Grenze gilt am Bildschirm (8 Punkte), damit auch kurze Maßlinien bleiben
+    if (c.t === 'pen' ? c.pts.length < 3 : Math.hypot(c.b[0] - c.a[0], c.b[1] - c.a[1]) < 8 * k()) { const t = treffer(c.t === 'pen' ? c.pts[0] : c.a); waehle(t ? t.i : -1, true); return; }
     merken(); bild.shapes.push(c); if (c.t === 'line') waehle(bild.shapes.length - 1); else waehle(-1);
   };
   cv.onpointercancel = () => { if (zug && zug.los) { bild.shapes[zug.i] = zug.alt; hist.pop(); } zug = cur = null; malen(); };
