@@ -148,55 +148,86 @@ async function refreshProjects(silent) {
   } catch (e) { if (!silent) toast(e.message === 'LOGIN' ? 'Bitte anmelden (Einstellungen)' : e.message, 5000); }
 }
 
-// ---------- Bosch GLM über Web Bluetooth ----------
-// Protokoll nach Community-Analyse GLM 50 C / 100 C; am GLM 150-27 C mit der Diagnose prüfen.
+// ---------- Messgeräte über Web Bluetooth ----------
+// Beide Protokolle am 24.12.2026 an den echten Geräten mitgelesen.
+// Bosch GLM 150-27 C: C0 55 10 06 .. .. .. <float32 LE, Meter> ab Byte 7. Byte 3: Bits 2+ = Messart (1 = Einzelmessung).
+// Solaflex Rollmeter (Solaflex_RLX_…): Text je Paket. "M 0.354 m B" = laufende Anzeige, "B 1 0.355 m B" = Taste gedrückt.
 const GLM_SVC = '02a6c0d0-0451-4000-b000-fb3210111989';
 const GLM_CHR = '02a6c0d1-0451-4000-b000-fb3210111989';
 const GLM_AUTOSYNC = [0xC0, 0x55, 0x02, 0x01, 0x00, 0x1A];
-const laser = { dev: null, chr: null, log: [] };
+const SOLA_SVC = '0000fff0-0000-1000-8000-00805f9b34fb';
+const SOLA_CHR = '0000fff1-0000-1000-8000-00805f9b34fb';
+const METER = { mm: 0.001, cm: 0.01, m: 1, in: 0.0254, ft: 0.3048 };
+const laser = { devs: new Map(), log: [] }; // devs: Geräte-ID -> { dev, name, on }
+const laserOn = () => [...laser.devs.values()].filter(d => d.on);
 function laserLog(s) { laser.log.push(new Date().toLocaleTimeString('de-DE') + '  ' + s); if (laser.log.length > 80) laser.log.shift(); const el = $('#laserlog'); if (el) el.textContent = laser.log.join('\n'); }
 const hex = dv => [...new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength)].map(b => b.toString(16).padStart(2, '0')).join(' ');
-function setLaserState(txt, cls) { const b = $('#btnLaser'); b.textContent = txt; b.className = 'pill ' + (cls || ''); }
+function laserState(busy) {
+  const b = $('#btnLaser'), on = laserOn();
+  b.textContent = busy || (on.length ? on.map(d => d.name).join(' + ') + ' ✓' : 'Messgerät verbinden');
+  b.className = 'pill ' + (busy ? 'busy' : on.length ? 'on' : '');
+}
 
 async function laserConnect(all) {
   if (!navigator.bluetooth) { toast('Bluetooth geht nur in Chrome auf Android/Windows', 5000); return; }
   try {
-    const opt = all ? { acceptAllDevices: true, optionalServices: [GLM_SVC] }
-                    : { filters: [{ namePrefix: 'GLM' }, { namePrefix: 'Bosch' }, { services: [GLM_SVC] }], optionalServices: [GLM_SVC] };
-    const dev = await navigator.bluetooth.requestDevice(opt);
-    laser.dev = dev; laserLog('Gerät: ' + (dev.name || dev.id));
-    dev.addEventListener('gattserverdisconnected', () => { laser.chr = null; setLaserState('Laser getrennt', 'busy'); laserLog('getrennt'); setTimeout(laserReconnect, 1500); });
-    await laserAttach();
-  } catch (e) { if (e.name !== 'NotFoundError') { toast('Laser: ' + e.message, 5000); laserLog('Fehler: ' + e.message); } }
+    const optionalServices = [GLM_SVC, SOLA_SVC];
+    const dev = await navigator.bluetooth.requestDevice(all ? { acceptAllDevices: true, optionalServices }
+      : { filters: [{ services: [GLM_SVC] }, { namePrefix: 'GLM' }, { namePrefix: 'Bosch' }, { namePrefix: 'Solaflex' }], optionalServices });
+    let d = laser.devs.get(dev.id);
+    if (!d) {
+      d = { dev, name: dev.name || 'Messgerät', on: false }; laser.devs.set(dev.id, d);
+      dev.addEventListener('gattserverdisconnected', () => { if (!d.on) return; d.on = false; laserLog(d.name + ' getrennt'); laserState(); laserReconnect(d, 5); });
+    }
+    if (d.on) { toast(d.name + ' ist schon verbunden'); return; }
+    laserLog('Gerät: ' + (dev.name || dev.id));
+    await laserAttach(d);
+    toast(d.name + ' verbunden');
+  } catch (e) { laserState(); if (e.name !== 'NotFoundError') { toast('Messgerät: ' + e.message, 5000); laserLog('Fehler: ' + e.message); } }
 }
-async function laserAttach() {
-  setLaserState('verbinde…', 'busy');
-  const srv = await laser.dev.gatt.connect();
+async function laserAttach(d) {
+  laserState('verbinde…');
+  const srv = await d.dev.gatt.connect();
+  const service = async u => { try { return await srv.getPrimaryService(u); } catch (e) { if (e.name === 'NotFoundError') return null; throw e; } };
+  const listen = async (svc, uuid, fn) => {
+    const chr = await svc.getCharacteristic(uuid);
+    if (d.chr !== chr) chr.addEventListener('characteristicvaluechanged', ev => fn(ev.target.value));
+    d.chr = chr; await chr.startNotifications(); return chr;
+  };
   let svc;
-  try { svc = await srv.getPrimaryService(GLM_SVC); }
-  catch (e) {
-    laserLog('GLM-Dienst nicht gefunden. Sichtbare Dienste:');
-    try { (await srv.getPrimaryServices()).forEach(s => laserLog('  ' + s.uuid)); } catch (x) { laserLog('  (keine Liste: ' + x.message + ')'); }
-    setLaserState('Laser: unbekannt', 'busy'); return;
-  }
-  const chr = await svc.getCharacteristic(GLM_CHR);
-  chr.addEventListener('characteristicvaluechanged', ev => onLaserData(ev.target.value));
-  await chr.startNotifications();
-  await chr.writeValue(new Uint8Array(GLM_AUTOSYNC));
-  laser.chr = chr; laserLog('verbunden, Auto-Sync an');
-  setLaserState((laser.dev.name || 'Laser') + ' ✓', 'on');
+  if ((svc = await service(GLM_SVC))) {
+    d.name = 'Bosch';
+    const chr = await listen(svc, GLM_CHR, onLaserData);
+    await chr.writeValue(new Uint8Array(GLM_AUTOSYNC));
+  } else if ((svc = await service(SOLA_SVC))) {
+    d.name = 'Solaflex';
+    await listen(svc, SOLA_CHR, onSolaData);
+  } else { d.dev.gatt.disconnect(); throw new Error('Dieses Gerät kennt die App nicht'); }
+  d.on = true; laserLog(d.name + ' verbunden'); laserState();
 }
-async function laserReconnect() {
-  if (!laser.dev || laser.chr) return;
-  try { await laserAttach(); } catch (e) { laserLog('Neuverbindung: ' + e.message); setLaserState('Laser verbinden'); }
+async function laserReconnect(d, tries) {
+  while (tries-- > 0 && !d.on) {
+    await new Promise(r => setTimeout(r, 2000));
+    if (d.on) return;
+    try { await laserAttach(d); } catch (e) { laserLog(d.name + ' Neuverbindung: ' + e.message); laserState(); }
+  }
 }
 function onLaserData(dv) {
-  laserLog('RX ' + hex(dv));
-  // Messpaket: C0 55 10 06 ... Entfernung als float32 (little endian, Meter) ab Byte 7
-  if (dv.byteLength >= 11 && dv.getUint8(0) === 0xC0 && dv.getUint8(1) === 0x55 && dv.getUint8(2) === 0x10) {
-    const m = dv.getFloat32(7, true);
-    if (m > 0 && m < 300) { laserLog('Messung ' + (m * 1000).toFixed(1) + ' mm'); applyMeasurement(m * 1000); }
-  }
+  if (dv.byteLength === 4 && dv.getUint8(1) === 0x11) return; // Lebenszeichen alle 1,7 s
+  laserLog('Bosch ' + hex(dv));
+  if (dv.byteLength < 11 || dv.getUint8(0) !== 0xC0 || dv.getUint8(1) !== 0x55 || dv.getUint8(2) !== 0x10) return;
+  const m = dv.getFloat32(7, true);
+  if (!(m > 0 && m < 300)) return; // Paket ohne Wert (Laser an)
+  if (dv.getUint8(3) >> 2 !== 1) { toast('Bosch steht nicht auf Einzelmessung – Wert nicht übernommen', 5000); return; } // Fläche/Volumen wären keine Länge
+  laserLog('Messung ' + (m * 1000).toFixed(1) + ' mm'); applyMeasurement(m * 1000);
+}
+function onSolaData(dv) {
+  const t = new TextDecoder().decode(dv).trim();
+  if (!t.startsWith('B ')) return; // laufende Anzeige beim Ausziehen nicht übernehmen
+  laserLog('Solaflex ' + t);
+  const r = t.match(/^B\s+\S+\s+(\d+(?:\.\d+)?)\s+(\S+)/), f = r && METER[r[2]];
+  if (!f) { toast('Solaflex: Wert nicht lesbar (' + t + ')', 5000); return; }
+  applyMeasurement(parseFloat(r[1]) * f * 1000);
 }
 
 // Messwert -> aktives Feld, danach nächstes leeres Feld
@@ -204,7 +235,7 @@ let lastField = null;
 function applyMeasurement(mm) {
   const f = lastField && document.body.contains(lastField) ? lastField : null;
   if (!f) { toast('Messung ' + fmtMM(mm) + ' mm – erst ein Feld antippen', 3500); return; }
-  f.value = fmtMM(mm); f.dispatchEvent(new Event('change')); f.classList.remove('flash'); void f.offsetWidth; f.classList.add('flash');
+  f.value = fmtMM(mm) + ' mm'; f.dispatchEvent(new Event('change')); f.classList.remove('flash'); void f.offsetWidth; f.classList.add('flash');
   if (!f.dataset.stay) focusNext(f);
 }
 function focusNext(f) {
@@ -325,7 +356,7 @@ async function renderItem(v, a, i) {
   const save = () => A.put(a);
   v.querySelectorAll('input[data-m]').forEach(inp => {
     inp.onfocus = () => { lastField = inp; };
-    inp.onchange = () => { const mm = parseMM(inp.value, settings.unit); it.v[inp.dataset.m] = mm == null ? null : Math.round(mm); inp.value = fmtMM(it.v[inp.dataset.m]); save(); };
+    inp.onchange = () => { if (inp.value === fmtMM(it.v[inp.dataset.m])) return; const mm = parseMM(inp.value, settings.unit); it.v[inp.dataset.m] = mm == null ? null : Math.round(mm); inp.value = fmtMM(it.v[inp.dataset.m]); save(); };
     inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); inp.onchange(); focusNext(inp); } };
   });
   const first = v.querySelector('input[data-m]'); if (first && !first.value) { first.focus(); lastField = first; }
@@ -411,7 +442,7 @@ async function renderSketch(v, a, i, k) {
   }
   function select(idx) {
     sel = idx; const s = sk.shapes[idx];
-    if (s && s.t === 'line') { $('#selname').textContent = `Maß ${s.n} – jetzt messen oder eintippen`; inp.value = fmtMM(s.mm); lastField = inp; if (!laser.chr) inp.focus({ preventScroll: true }); }
+    if (s && s.t === 'line') { $('#selname').textContent = `Maß ${s.n} – jetzt messen oder eintippen`; inp.value = fmtMM(s.mm); lastField = inp; if (!laserOn().length) inp.focus({ preventScroll: true }); }
     else { sel = -1; $('#selname').textContent = 'Maßlinie ziehen, dann messen'; inp.value = ''; lastField = null; }
     draw();
   }
@@ -433,7 +464,7 @@ async function renderSketch(v, a, i, k) {
     sk.shapes.push(c);
     if (c.t === 'line') select(sk.shapes.length - 1); else draw();
   };
-  inp.onchange = () => { const s = sk.shapes[sel]; if (!s || s.t !== 'line') { inp.value = ''; return; } const mm = parseMM(inp.value, settings.unit); s.mm = mm == null ? null : Math.round(mm); inp.value = fmtMM(s.mm); draw(); };
+  inp.onchange = () => { const s = sk.shapes[sel]; if (!s || s.t !== 'line') { inp.value = ''; return; } if (inp.value === fmtMM(s.mm)) return; const mm = parseMM(inp.value, settings.unit); s.mm = mm == null ? null : Math.round(mm); inp.value = fmtMM(s.mm); draw(); };
   inp.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); inp.onchange(); select(-1); } };
   v.querySelectorAll('[data-tool]').forEach(b => b.onclick = () => setTool(b.dataset.tool));
   v.querySelectorAll('[data-c]').forEach(b => b.onclick = () => setColor(b.dataset.c));
@@ -475,7 +506,7 @@ async function renderSettings(v) {
       <p class="muted">Rückleitungs-URL für die App-Registrierung (Plattform „Single-Page-Anwendung“): <b>${esc(redirectUri())}</b></p>
     </div>
     <div class="card"><h2>Laser-Diagnose</h2>
-      <p class="muted">Falls der Bosch nicht gefunden wird: „Alle Geräte“ verbinden, messen, und das Protokoll an Claude schicken.</p>
+      <p class="muted">Bosch: messen, der Wert kommt von selbst. Solaflex-Rollmeter: ausziehen und Taste drücken. Beide können gleichzeitig verbunden sein.</p>
       <div class="row"><button class="btn sec" id="lall">Alle Geräte anzeigen</button><button class="btn sec" id="ltest">Testwert 1234 mm</button></div>
       <pre class="log" id="laserlog">${esc(laser.log.join('\n')) || '–'}</pre>
     </div>
@@ -555,7 +586,7 @@ function netState() { const on = navigator.onLine; const s = $('#stNet'); s.text
 window.addEventListener('online', () => { netState(); uploadAll(true); refreshProjects(true); });
 window.addEventListener('offline', netState);
 $('#btnBack').onclick = back;
-$('#btnLaser').onclick = () => laser.chr ? toast('Laser ist verbunden') : laserConnect(false);
+$('#btnLaser').onclick = () => laserConnect(false);
 
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
