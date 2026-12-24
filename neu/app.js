@@ -332,7 +332,10 @@ function aktiv(f) {
   document.querySelectorAll('.akt').forEach(x => x.classList.remove('akt'));
   if (f) f.closest('.f').classList.add('akt');
 }
+let letzte = { mm: 0, t: 0 };
 function applyMeasurement(mm) {
+  if (mm === letzte.mm && Date.now() - letzte.t < 400) return; // dieselbe Meldung doppelt empfangen
+  letzte = { mm, t: Date.now() };
   if (document.querySelector('dialog[open]')) { toast('Messung ' + fmtMM(mm) + ' mm nicht übernommen – erst das Fenster schließen', 3500); return; }
   const f = zielDa();
   if (!f) { toast('Messung ' + fmtMM(mm) + ' mm – erst ein Feld oder eine Maßlinie antippen', 3500); return; }
@@ -488,17 +491,19 @@ async function oeffneBild(e, sofortSichern) {
   const bild = { bg: e.p.bg, shapes: JSON.parse(JSON.stringify(e.p.shapes)) };
   const box = document.createElement('section'); box.id = 'sk';
   box.innerHTML = `<div class="skt">
-      <button class="t h" data-w="line">Maßlinie</button><button class="t h" data-w="pen">Stift</button><button class="t h" data-w="rect">Rechteck</button><button class="t h" data-w="text">Text</button><i></i>
+      <button class="t h" data-w="line">Maßlinie</button><button class="t h" data-w="edit">Verschieben</button><button class="t h" data-w="pen">Stift</button><button class="t h" data-w="rect">Rechteck</button><button class="t h" data-w="text">Text</button><i></i>
       ${COLORS.map((c, i) => `<button class="sw" data-c="${c}" style="background:${c}" aria-label="Farbe ${['Rot', 'Schwarz', 'Blau', 'Weiß'][i]}"></button>`).join('')}<i></i><button class="t h" id="undo">Rückgängig</button></div>
     <div class="skf"><canvas></canvas></div>
     <div class="skb"><label class="f"><b id="selname"></b><span><input id="skm" inputmode="decimal" autocomplete="off" placeholder="–">mm</span></label>
-      <button class="btn del" id="seldel">Linie löschen</button><button class="btn sec" id="skx">Verwerfen</button><button class="btn" id="skok">Fertig</button></div>`;
+      <button class="btn del" id="seldel">Löschen</button><button class="btn sec" id="skx">Verwerfen</button><button class="btn" id="skok">Fertig</button></div>`;
   document.body.append(box);
   const cv = box.querySelector('canvas'), ctx = cv.getContext('2d'), inp = box.querySelector('#skm');
   const bg = bild.bg ? await new Promise(r => { const im = new Image(); im.onload = () => r(im); im.onerror = () => r(null); im.src = bild.bg; }) : null;
   cv.width = bg ? bg.width : 1600; cv.height = bg ? bg.height : 1000;
-  const gr = Math.max(cv.width, cv.height), lw = Math.max(3, gr / 380), fs = Math.max(26, gr / 40);
-  let werkzeug = 'line', farbe = COLORS[0], sel = -1, cur = null, pid = null, neu = false;
+  const gr = Math.max(cv.width, cv.height), lw = Math.max(3, gr / 380), fs = Math.max(24, gr / 46);
+  const k = () => cv.width / (cv.getBoundingClientRect().width || cv.width); // Bildpunkte je Bildschirmpunkt
+  let werkzeug = 'line', farbe = COLORS[0], sel = -1, griff = false, cur = null, zug = null, pid = null, neu = false;
+  const hist = [], merken = () => { hist.push(JSON.stringify(bild.shapes)); if (hist.length > 60) hist.shift(); neu = true; }; // für Rückgängig
   const waehleW = w => { werkzeug = w; box.querySelectorAll('[data-w]').forEach(b => b.classList.toggle('on', b.dataset.w === w)); };
   const waehleF = c => { farbe = c; box.querySelectorAll('[data-c]').forEach(b => b.classList.toggle('on', b.dataset.c === c)); };
   const buchstabe = () => { const da = new Set(linien(bild).map(s => s.n)); for (let i = 0; ; i++) { const n = i < 26 ? String.fromCharCode(65 + i) : 'L' + (i + 1); if (!da.has(n)) return n; } };
@@ -508,20 +513,23 @@ async function oeffneBild(e, sofortSichern) {
       ctx.beginPath();
       if (s.t === 'pen') s.pts.forEach((q, j) => j ? ctx.lineTo(q[0], q[1]) : ctx.moveTo(q[0], q[1]));
       else if (s.t === 'rect') ctx.rect(Math.min(s.a[0], s.b[0]), Math.min(s.a[1], s.b[1]), Math.abs(s.b[0] - s.a[0]), Math.abs(s.b[1] - s.a[1]));
-      else { ctx.moveTo(...s.a); ctx.lineTo(...s.b); const w = Math.atan2(s.b[1] - s.a[1], s.b[0] - s.a[0]) + Math.PI / 2, t = fs * 0.55; [s.a, s.b].forEach(q => { ctx.moveTo(q[0] - Math.cos(w) * t, q[1] - Math.sin(w) * t); ctx.lineTo(q[0] + Math.cos(w) * t, q[1] + Math.sin(w) * t); }); }
+      else { ctx.moveTo(...s.a); ctx.lineTo(...s.b); const w = Math.atan2(s.b[1] - s.a[1], s.b[0] - s.a[0]) + Math.PI / 2, t = Math.min(fs * 0.55, Math.max(fs * 0.22, Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]) * 0.4)); [s.a, s.b].forEach(q => { ctx.moveTo(q[0] - Math.cos(w) * t, q[1] - Math.sin(w) * t); ctx.lineTo(q[0] + Math.cos(w) * t, q[1] + Math.sin(w) * t); }); }
       ctx.stroke();
     };
     ctx.lineCap = ctx.lineJoin = 'round';
     if (bg || s.c === '#ffffff') { ctx.strokeStyle = s.c === '#ffffff' ? '#444' : 'rgba(255,255,255,.85)'; ctx.lineWidth = lw * 2.1; zug(); }
     ctx.strokeStyle = hi ? '#80BD01' : s.c; ctx.lineWidth = hi ? lw * 2 : lw; zug();
   }
-  function schild(s, hi) {
+  function schildBox(s) { // Lage der Beschriftung; s.l = von Hand verschoben
     let w = Math.atan2(s.b[1] - s.a[1], s.b[0] - s.a[0]); if (w > Math.PI / 2 + 0.01) w -= Math.PI; else if (w < -Math.PI / 2 + 0.01) w += Math.PI; if (Math.abs(w - Math.PI / 2) < 0.02) w -= Math.PI;
-    const t = s.n + ' = ' + (s.mm != null ? fmtMM(s.mm) : '?');
-    ctx.save(); ctx.translate((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2); ctx.rotate(w); ctx.font = `bold ${fs}px Arial`;
-    const b = ctx.measureText(t).width + fs * 0.6;
-    ctx.fillStyle = hi ? '#e4f3bd' : 'rgba(255,255,255,.93)'; ctx.fillRect(-b / 2, -fs * 1.6, b, fs * 1.25);
-    ctx.fillStyle = s.c === '#ffffff' || hi ? '#111' : s.c; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(t, 0, -fs * 0.95); ctx.restore();
+    const text = s.n + ' = ' + (s.mm != null ? fmtMM(s.mm) : '?'), l = s.l || [0, 0]; ctx.font = `bold ${fs}px Arial`;
+    return { w, text, b: ctx.measureText(text).width + fs * 0.5, h: fs * 1.2, x: (s.a[0] + s.b[0]) / 2 + l[0] + Math.sin(w) * fs * 1.25, y: (s.a[1] + s.b[1]) / 2 + l[1] - Math.cos(w) * fs * 1.25 };
+  }
+  function schild(s, hi) {
+    const m = schildBox(s); ctx.save(); ctx.translate(m.x, m.y); ctx.rotate(m.w);
+    ctx.fillStyle = hi ? 'rgba(214,240,150,.6)' : s.c === '#ffffff' ? 'rgba(0,0,0,.35)' : 'rgba(255,255,255,.35)'; ctx.fillRect(-m.b / 2, -m.h / 2, m.b, m.h);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; ctx.lineWidth = fs / 5; // heller Rand um die Zahl statt deckender Fläche
+    ctx.strokeStyle = s.c === '#ffffff' ? '#333' : '#fff'; ctx.strokeText(m.text, 0, 0); ctx.fillStyle = s.c; ctx.fillText(m.text, 0, 0); ctx.restore();
   }
   function malen(fertig) {
     ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, cv.width, cv.height);
@@ -530,30 +538,62 @@ async function oeffneBild(e, sofortSichern) {
     const alle = cur ? [...bild.shapes, cur] : bild.shapes;
     alle.forEach((s, i) => { if (s.t === 'text') { ctx.font = `bold ${fs}px Arial`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left'; ctx.lineWidth = fs / 5; ctx.lineJoin = 'round'; ctx.strokeStyle = s.c === '#ffffff' ? '#444' : '#fff'; ctx.strokeText(s.s, ...s.p); ctx.fillStyle = s.c; ctx.fillText(s.s, ...s.p); } else strich(s, !fertig && i === sel); });
     alle.forEach((s, i) => { if (s.t === 'line') schild(s, !fertig && i === sel); });
+    const g = bild.shapes[sel]; if (!fertig && !cur && g && g.a && (griff || werkzeug === 'edit')) [g.a, g.b].forEach(q => { ctx.beginPath(); ctx.arc(q[0], q[1], 10 * k(), 0, 7); ctx.fillStyle = 'rgba(255,255,255,.55)'; ctx.fill(); ctx.strokeStyle = '#4f7500'; ctx.lineWidth = 3 * k(); ctx.stroke(); });
   }
-  function waehle(i) {
-    const s = bild.shapes[i]; sel = s && s.t === 'line' ? i : -1;
-    box.querySelector('#selname').textContent = sel >= 0 ? `Maß ${s.n}: jetzt messen oder eintippen` : 'Maßlinie ziehen oder antippen, dann messen';
-    inp.value = sel >= 0 ? fmtMM(s.mm) : ''; inp.disabled = sel < 0; box.querySelector('#seldel').disabled = sel < 0;
-    aktiv(sel >= 0 ? inp : null); if (sel >= 0 && !laserOn().length) inp.focus({ preventScroll: true }); malen();
+  function waehle(i, g = false, fokus = true) { // g = Griffe zeigen: Enden, Linie und Beschriftung lassen sich ziehen
+    const s = bild.shapes[i], linie = !!s && s.t === 'line'; sel = s ? i : -1; griff = g && !!s;
+    box.querySelector('#selname').textContent = linie ? `Maß ${s.n}: ${griff ? 'messen, eintippen oder an den Punkten ziehen' : 'jetzt messen oder eintippen'}` : s ? 'Ziehen zum Verschieben' : werkzeug === 'edit' ? 'Linie, Zahl oder Endpunkt ziehen' : 'Maßlinie ziehen oder antippen, dann messen';
+    inp.value = linie ? fmtMM(s.mm) : ''; inp.disabled = !linie; box.querySelector('#seldel').disabled = !s;
+    aktiv(linie ? inp : null); if (linie && fokus && !laserOn().length) inp.focus({ preventScroll: true }); malen();
   }
   const pt = ev => { const r = cv.getBoundingClientRect(); return [(ev.clientX - r.left) * cv.width / r.width, (ev.clientY - r.top) * cv.height / r.height]; };
   const abst = (q, a, b) => { const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(q[0] - a[0] - t * dx, q[1] - a[1] - t * dy); };
-  const treffer = q => { let best = -1, bd = fs * 1.8; bild.shapes.forEach((s, i) => { if (s.t === 'line') { const x = abst(q, s.a, s.b); if (x < bd) { bd = x; best = i; } } }); return best; };
+  const abstand = (s, q) => {
+    if (s.t === 'line') return abst(q, s.a, s.b);
+    if (s.t === 'rect') { const [a, c] = [s.a, s.b], e = [a, [c[0], a[1]], c, [a[0], c[1]]]; return Math.min(...e.map((x, i) => abst(q, x, e[(i + 1) % 4]))); }
+    if (s.t === 'pen') return Math.min(...s.pts.slice(1).map((x, i) => abst(q, s.pts[i], x)));
+    ctx.font = `bold ${fs}px Arial`; const b = ctx.measureText(s.s).width; return Math.hypot(Math.max(s.p[0] - q[0], 0, q[0] - s.p[0] - b), Math.max(Math.abs(q[1] - s.p[1]) - fs / 2, 0));
+  };
+  const inSchild = (s, q) => { if (s.t !== 'line') return false; const m = schildBox(s), x = q[0] - m.x, y = q[1] - m.y, c = Math.cos(m.w), n = Math.sin(m.w); return Math.abs(x * c + y * n) <= m.b / 2 && Math.abs(y * c - x * n) <= m.h / 2; };
+  function treffer(q, nur, alles) { // -> { i, teil }: a/b = Endpunkt, schild = Beschriftung, ganz = alles
+    const r = 24 * k(), kand = bild.shapes.map((s, i) => i).filter(i => nur == null ? alles || bild.shapes[i].t === 'line' : i === nur);
+    const ende = i => { const s = bild.shapes[i]; if (!s.a) return null; const da = Math.hypot(q[0] - s.a[0], q[1] - s.a[1]), db = Math.hypot(q[0] - s.b[0], q[1] - s.b[1]); return Math.min(da, db) <= r && Math.min(da, db) < Math.max(da, db) * 0.55 ? (da < db ? 'a' : 'b') : null; };
+    const zahl = [...kand].reverse().find(i => inSchild(bild.shapes[i], q)); if (zahl != null && !(sel === zahl && ende(zahl) && abstand(bild.shapes[zahl], q) < fs * 0.5)) return { i: zahl, teil: 'schild' };
+    if (kand.includes(sel) && ende(sel)) return { i: sel, teil: ende(sel) };
+    let best = null, bd = r; kand.forEach(i => { const x = abstand(bild.shapes[i], q); if (x <= bd) { bd = x; best = i; } });
+    return best == null ? null : { i: best, teil: ende(best) || 'ganz' };
+  }
   cv.onpointerdown = async ev => {
-    ev.preventDefault(); if (cur) return; const q = pt(ev);
-    if (werkzeug === 'text') { const r = await frage('Text einfügen', [['s', 'Text', '']], 'Einfügen'); if (r && r.s) { bild.shapes.push({ t: 'text', p: q, s: r.s, c: farbe }); neu = true; malen(); } return; }
+    ev.preventDefault(); if (cur || zug) return; const q = pt(ev);
+    if (werkzeug === 'text') { const r = await frage('Text einfügen', [['s', 'Text', '']], 'Einfügen'); if (r && r.s) { merken(); bild.shapes.push({ t: 'text', p: q, s: r.s, c: farbe }); malen(); } return; }
     pid = ev.pointerId; try { cv.setPointerCapture(pid); } catch {}
+    const g = werkzeug === 'edit' ? treffer(q, null, true) : werkzeug === 'line' && griff && sel >= 0 ? treffer(q, sel) : null;
+    if (g) { zug = { ...g, q, alt: JSON.parse(JSON.stringify(bild.shapes[g.i])), los: false }; return; }
+    if (werkzeug === 'edit') { waehle(-1); return; }
     cur = werkzeug === 'pen' ? { t: 'pen', pts: [q], c: farbe } : { t: werkzeug, a: q, b: q, c: farbe, ...(werkzeug === 'line' ? { n: buchstabe(), mm: null } : {}) };
   };
-  cv.onpointermove = ev => { if (!cur || ev.pointerId !== pid) return; const q = pt(ev); if (cur.t === 'pen') cur.pts.push(q); else cur.b = q; malen(); };
-  cv.onpointerup = ev => {
-    if (!cur || ev.pointerId !== pid) return; const c = cur; cur = null;
-    if (c.t === 'pen' ? c.pts.length < 3 : Math.hypot(c.b[0] - c.a[0], c.b[1] - c.a[1]) < fs) { waehle(treffer(c.t === 'pen' ? c.pts[0] : c.a)); return; } // Antippen = Linie wählen
-    bild.shapes.push(c); neu = true; if (c.t === 'line') waehle(bild.shapes.length - 1); else malen();
+  cv.onpointermove = ev => {
+    if (ev.pointerId !== pid) return; const q = pt(ev);
+    if (zug) {
+      const dx = q[0] - zug.q[0], dy = q[1] - zug.q[1], s = bild.shapes[zug.i], a = zug.alt, plus = p => [p[0] + dx, p[1] + dy];
+      if (!zug.los) { if (Math.hypot(dx, dy) < 5 * k()) return; merken(); zug.los = true; if (sel !== zug.i || !griff) waehle(zug.i, true, false); }
+      if (zug.teil === 'schild') s.l = plus(a.l || [0, 0]);
+      else if (zug.teil === 'ganz') { if (a.pts) s.pts = a.pts.map(plus); else if (a.p) s.p = plus(a.p); else { s.a = plus(a.a); s.b = plus(a.b); } }
+      else s[zug.teil] = plus(a[zug.teil]); // Ende ziehen: Länge ändern und drehen
+      malen(); return;
+    }
+    if (!cur) return; if (cur.t === 'pen') cur.pts.push(q); else cur.b = q; malen();
   };
-  cv.onpointercancel = () => { cur = null; malen(); };
-  inp.onchange = () => { const s = bild.shapes[sel]; if (!s || inp.value === fmtMM(s.mm)) return; const mm = parseMM(inp.value, settings.unit); s.mm = mm == null ? null : Math.round(mm); inp.value = fmtMM(s.mm); neu = true; malen(); sichern(); };
+  cv.onpointerup = ev => {
+    if (ev.pointerId !== pid) return;
+    if (zug) { const z = zug; zug = null; if (!z.los) waehle(z.i, true); else malen(); return; }
+    if (!cur) return; const c = cur; cur = null;
+    // Antippen = Linie wählen. Die Grenze gilt am Bildschirm (6 Punkte), damit auch kurze Maßlinien bleiben
+    if (c.t === 'pen' ? c.pts.length < 3 : Math.hypot(c.b[0] - c.a[0], c.b[1] - c.a[1]) < 6 * k()) { const t = treffer(c.t === 'pen' ? c.pts[0] : c.a); waehle(t ? t.i : -1, true); return; }
+    merken(); bild.shapes.push(c); if (c.t === 'line') waehle(bild.shapes.length - 1); else waehle(-1);
+  };
+  cv.onpointercancel = () => { if (zug && zug.los) { bild.shapes[zug.i] = zug.alt; hist.pop(); } zug = cur = null; malen(); };
+  inp.onchange = () => { const s = bild.shapes[sel]; if (!s || s.t !== 'line' || inp.value === fmtMM(s.mm)) return; merken(); const mm = parseMM(inp.value, settings.unit); s.mm = mm == null ? null : Math.round(mm); inp.value = fmtMM(s.mm); malen(); sichern(); };
   inp.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); inp.onchange(); weiter(inp); } };
   const vorher = d.e.includes(e) ? { p: e.p } : null;
   async function sichern() { // jeder Messwert liegt sofort auf dem Tablet
@@ -561,10 +601,10 @@ async function oeffneBild(e, sofortSichern) {
     if (!d.e.includes(e)) d.e.push(e); await geaendert(e, d);
   }
   const weg = () => { box.remove(); sk = null; seite = vonSeite; kopf(); if (o) malBlatt(); const el = document.querySelector(`[data-e="${e.id}"]`); if (el) el.scrollIntoView({ block: 'nearest' }); };
-  box.querySelectorAll('[data-w]').forEach(b => b.onclick = () => waehleW(b.dataset.w));
+  box.querySelectorAll('[data-w]').forEach(b => b.onclick = () => { waehleW(b.dataset.w); waehle(-1); });
   box.querySelectorAll('[data-c]').forEach(b => b.onclick = () => waehleF(b.dataset.c));
-  box.querySelector('#undo').onclick = () => { if (bild.shapes.pop()) neu = true; waehle(-1); };
-  box.querySelector('#seldel').onclick = () => { bild.shapes.splice(sel, 1); neu = true; waehle(-1); };
+  box.querySelector('#undo').onclick = () => { if (hist.length) { bild.shapes = JSON.parse(hist.pop()); neu = true; } waehle(-1); };
+  box.querySelector('#seldel').onclick = () => { if (sel < 0) return; merken(); bild.shapes.splice(sel, 1); waehle(-1); };
   box.querySelector('#skok').onclick = () => zurueck();
   let verwerfen = false;
   box.querySelector('#skx').onclick = async () => { if (neu && !await frage('Zeichnung verwerfen?', [], 'Verwerfen', 'Alles seit dem Öffnen geht verloren, auch die Maße.')) return; verwerfen = true; zurueck(); };
