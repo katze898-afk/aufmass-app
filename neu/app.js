@@ -1023,7 +1023,10 @@ async function malEinstellungen() {
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; malProjekte(); });
 window.addEventListener('appinstalled', () => { installEvt = null; toast('App installiert'); malProjekte(); });
+$('#pl').insertAdjacentHTML('beforebegin', '<div id="anm" class="neu hidden"><p>Nicht angemeldet. Nach der Anmeldung erscheinen hier alle Projekte.</p><button class="btn" id="banm">Bei Microsoft anmelden</button></div>');
+$('#banm').onclick = () => login();
 function netState() {
+  $('#anm').classList.toggle('hidden', stAb.t !== 'LOGIN');
   const s = $('#stNet'), t = !navigator.onLine || stAb.t === 'Netz' ? 'ohne Netz' : stAb.t === 'LOGIN' ? 'Anmelden' : abLauf ? 'gleicht ab…' : stAb.t ? 'Abgleich gestört' : 'abgeglichen';
   s.textContent = t; s.className = 'pill ' + (t === 'abgeglichen' || t === 'gleicht ab…' ? 'on' : 'busy');
 }
