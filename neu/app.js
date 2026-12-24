@@ -19,13 +19,22 @@ const BL = {
   nische:    { n: 'Nische',      f: [['Bo', 'Breite oben'], ['Bm', 'Breite Mitte'], ['Bu', 'Breite unten'], ['Hl', 'Höhe links'], ['Hm', 'Höhe Mitte'], ['Hr', 'Höhe rechts'], ['T', 'Tiefe']] },
   anschluss: { n: 'Anschlüsse',  f: [['Wx', 'Wasser ab Wand'], ['Wh', 'Wasser Höhe'], ['Ex', 'Herd ab Wand'], ['Sh', 'Steckdose Höhe']] },
   tuer:      { n: 'Innentür',    f: [['B', 'Breite'], ['H', 'Höhe ab OFF'], ['W', 'Wandstärke']], ans: true },
+  tuerliste: { n: 'Zimmertüren', f: [] },
   fenster:   { n: 'Fenster',     f: [['B', 'Breite'], ['H', 'Höhe'], ['Br', 'Brüstung'], ['Lt', 'Laibung']], ans: true },
   boden:     { n: 'Bodenfläche', f: [['L', 'Länge'], ['B', 'Breite'], ['T', 'Türen abziehen']] },
   frei:      { n: 'Freies Maß',  f: [['M1', 'Maß 1'], ['M2', 'Maß 2'], ['M3', 'Maß 3']] },
 };
 // Schnelltasten je Ordner; gilt auch für eigene Namen wie „Fenster OG“
-const ART = { Küche: ['wand', 'nische', 'anschluss'], Flur: ['wand', 'nische', 'tuer'], Fenster: ['fenster'], Boden: ['boden', 'raum'], Türen: ['tuer'], Bad: ['wand', 'nische', 'anschluss'], Treppe: ['raum'] };
-const ALLE = ['raum', 'wand', 'nische', 'tuer', 'fenster', 'boden'];
+const ART = { Küche: ['wand', 'nische', 'anschluss'], Flur: ['wand', 'nische', 'tuerliste'], Fenster: ['fenster'], Boden: ['boden', 'raum'], Tür: ['tuerliste'], Bad: ['wand', 'nische', 'anschluss'], Treppe: ['raum'] };
+const ALLE = ['raum', 'wand', 'nische', 'tuerliste', 'fenster', 'boden'];
+// Türliste nach Patricks Vorlage „Zimmertüren Aufmaß“: eine Zeile je Tür
+const TL_MASS = [['RB', 'R-Breite'], ['RH', 'R-Höhe'], ['RW', 'R-Wand']];
+const TL_VOR = [['st', 'Stockwerk', ['UG', 'EG', '1 OG', '2 OG', '3 OG', 'DG']], ['ra', 'Raum', ['Wohnen', 'Flur', 'WC', 'Bad', 'Küche', 'Büro', 'Kind 1', 'Kind 2', 'Schlaf', 'HWR', 'Technik', 'Abstell']]];
+const TL_NACH = [['din', 'DIN', ['Links', 'Rechts']], ['an', 'Anschlag', ['Innen', 'Außen']], ['sl', 'Schließung', ['BB', 'WC', 'PZ', 'NV']]];
+const EIGENE = ['st', 'ra', 'sl']; // hier sind eigene Werte erlaubt
+const neueTuer = vor => ({ id: uid(), v: {}, w: vor ? { st: vor.w.st } : {}, bez: '', info: '', b: [] });
+const tuerLeer = z => !Object.keys(z.v).length && !z.bez && !z.info && !z.b.length && !Object.entries(z.w).some(([k, x]) => k !== 'st' && x);
+const posStart = (d, e) => { let n = 1; for (const x of d.e) { if (x.id === e.id) break; if (x.t === 'tuerliste') n += x.z.length; } return n; }; // POS läuft im Ordner durch
 const tasten = n => { const k = Object.keys(ART).find(a => n.toLowerCase().includes(a.toLowerCase())); return k ? ART[k] : ALLE; };
 
 // ---------- Hilfen ----------
@@ -345,9 +354,9 @@ function applyMeasurement(mm) {
 }
 function weiter(f) {
   if (f.id === 'skm') { if (sk) sk.naechste(); return; }
-  const alle = [...document.querySelectorAll('#blatt input[data-k]')], i = alle.indexOf(f);
+  const tl = f.closest('.tl'), alle = [...(tl || document).querySelectorAll(tl ? 'input[data-k]' : '#blatt input[data-k]')], i = alle.indexOf(f);
   const n = alle.slice(i + 1).find(x => !x.value);
-  if (n) { aktiv(n); n.closest('.e').scrollIntoView({ block: 'nearest' }); if (document.activeElement === f || !laserOn().length) n.focus({ preventScroll: true }); }
+  if (n) { aktiv(n); n.closest(tl ? 'td' : '.e').scrollIntoView({ block: 'nearest', inline: 'nearest' }); if (document.activeElement === f || !laserOn().length) n.focus({ preventScroll: true }); }
   else { if (document.activeElement === f) f.blur(); aktiv(null); }
 }
 // Nedo schreibt wie eine Tastatur: landet im aktiven Feld, auch wenn es nicht angetippt ist
@@ -388,12 +397,13 @@ function malOrdner() {
   $('#ol').innerHTML = `<div class="sph"><h2>Ordner</h2>${p.quelle === 'hand' ? '<button class="x" id="pedit">Projekt ändern</button>' : ''}</div>`
     + os.map(d => `<button class="z ${o && d.id === o.id ? 'on' : ''}" data-o="${d.id}">${esc(d.name)}<small>${d.e.length} ${d.e.length === 1 ? 'Eintrag' : 'Einträge'}, ${stand(d)}</small></button>`).join('')
     + `<div class="neu"><h2>Neuer Ordner</h2><form id="oneu"><input id="oname" placeholder="Eigener Name" aria-label="Name des Ordners" autocomplete="off"><button class="btn">Anlegen</button></form>
-       <div class="chips">${Object.keys(ART).filter(a => !os.some(d => d.name === a)).map(a => `<button class="chip" data-neu="${a}">${a}</button>`).join('')}</div></div>`;
+       <div class="chips">${Object.keys(ART).map(a => a === 'Tür' ? 'Türen' : a).filter(a => !os.some(d => d.name === a)).map(a => `<button class="chip" data-neu="${a}">${a}</button>`).join('')}</div></div>`;
 }
 const linien = b => b.shapes.filter(s => s.t === 'line');
 const skText = b => linien(b).filter(s => s.mm != null).map(s => `${s.n} = ${fmtMM(s.mm)}`).join(', ');
 const blName = (d, e) => { if (e.name) return e.name; const g = d.e.filter(x => x.t === e.t), n = g.indexOf(e) + 1; return (e.t === 'bild' ? (e.p.bg ? 'Bild' : 'Skizze') : e.t === 'notiz' ? 'Notiz' : BL[e.t].n) + (g.length > 1 ? ' ' + n : ''); };
 function hinweise(e) {
+  if (e.t === 'tuerliste') return e.z.map((z, i) => [posStart(o, e) + i, TL_MASS.filter(([k]) => z.v[k] == null).map(x => x[1])]).filter(([, f]) => f.length && f.length < 3).map(([n, f]) => ['w', `POS ${n}: ${f.join(', ')} fehlt`]);
   const f = BL[e.t].f, v = e.v, out = [];
   const sp = (ks, w) => { const a = ks.map(k => v[k]).filter(Boolean); if (a.length > 1) { const d = Math.max(...a) - Math.min(...a); if (d > 5) out.push(['w', `${w} ${d} mm unterschiedlich, kleinstes Maß ${Math.min(...a)} mm`]); } };
   if (e.t === 'nische') { sp(['Bo', 'Bm', 'Bu'], 'Breite'); sp(['Hl', 'Hm', 'Hr'], 'Höhe'); }
@@ -403,17 +413,29 @@ function hinweise(e) {
   return out;
 }
 const hinHtml = e => hinweise(e).map(([a, t]) => `<div class="hin ${a}">${esc(t)}</div>`).join('');
+function listeHtml(e) {
+  const n0 = posStart(o, e), wahl = (z, [k, n, l]) => { const w = z.w[k] || '', alle = [...new Set([...l, ...e.z.map(x => x.w[k]).filter(Boolean)])]; return `<td><select data-w="${k}" aria-label="${n}"><option value="">–</option>${alle.map(x => `<option ${x === w ? 'selected' : ''}>${esc(x)}</option>`).join('')}${EIGENE.includes(k) ? '<option value="+">Eigener…</option>' : ''}</select></td>`; };
+  return `<div class="felder kopf"><label class="f">Ausführung Türen<input data-kf="aus" value="${esc(e.kopf.aus)}"></label><label class="f">Sonder<input data-kf="so" value="${esc(e.kopf.so)}"></label></div>
+    <div class="tlr"><table class="tl"><thead><tr><th>POS</th><th>Bezeichnung</th>${TL_VOR.map(x => `<th>${x[1]}</th>`).join('')}${TL_MASS.map(x => `<th>${x[1]}</th>`).join('')}${TL_NACH.map(x => `<th>${x[1]}</th>`).join('')}<th>Info</th><th>Bilder</th><th></th></tr></thead><tbody>
+    ${e.z.map((z, i) => `<tr data-r="${z.id}"><td class="pos">${n0 + i}</td><td><input data-tx="bez" aria-label="Bezeichnung" value="${esc(z.bez)}"></td>${TL_VOR.map(x => wahl(z, x)).join('')}
+      ${TL_MASS.map(([k, n]) => `<td class="f"><input data-k="${k}" inputmode="decimal" autocomplete="off" aria-label="${n}" value="${fmtMM(z.v[k])}"></td>`).join('')}${TL_NACH.map(x => wahl(z, x)).join('')}
+      <td><input data-tx="info" aria-label="Info" value="${esc(z.info)}"></td><td class="bi">${z.b.map(b => `<button data-zb="${b.id}" aria-label="Bild öffnen"><img src="${b.p.png}" alt=""></button>`).join('')}<button class="plus" data-zneub="1">Bild +</button></td><td><button class="x" data-zdel="1" aria-label="Tür löschen">✕</button></td></tr>`).join('')}</tbody></table></div>
+    <button class="btn" data-zneu="1">Nächste Tür</button><div class="hinw">${hinHtml(e)}</div>`;
+}
 const subText = () => `${esc(p.nr || 'ohne Nummer')}, ${stand(o)}${o.url ? ` · <a href="${esc(o.url)}" target="_blank" rel="noopener">OneNote öffnen</a>` : ''}`;
 function malBlatt() {
-  aktiv(null);
+  aktiv(null); document.body.classList.remove('voll');
   const b = $('#blatt'), l = $('#leiste'); l.innerHTML = '';
   if (!o) { b.innerHTML = p ? `<h1>${esc(p.name)}</h1><p class="leer">${os.length ? 'Wähle einen Ordner.' : 'Noch kein Ordner. Leg einen an, zum Beispiel Küche, oder gib einen eigenen Namen ein.'}</p>` : '<h1>Aufmaß</h1><p class="leer">Wähle ein Projekt oder leg ein neues an.</p>'; return; }
-  b.innerHTML = `<div class="sph"><h1>${esc(o.name)}</h1><button class="x" id="oedit">Umbenennen</button><button class="x" id="oteil">Teilen</button><button class="x" id="odel">Löschen</button></div><p class="sub" id="sub">${subText()}</p>`
+  const liste = o.e.some(e => e.t === 'tuerliste');
+  document.body.classList.toggle('voll', liste && lsGet('voll') !== '0');
+  b.innerHTML = `<div class="sph"><h1>${esc(o.name)}</h1>${liste ? `<button class="x nurbreit" id="voll">${lsGet('voll') === '0' ? 'Ganze Breite' : 'Projekte einblenden'}</button>` : ''}<button class="x" id="oedit">Umbenennen</button><button class="x" id="oteil">Teilen</button><button class="x" id="odel">Löschen</button></div><p class="sub" id="sub">${subText()}</p>`
     + (o.e.length ? '' : '<p class="leer">Leeres Blatt. Tippe unten auf ein Aufmaßblatt oder auf Foto und miss los.</p>')
     + o.e.map(e => {
       let c;
       if (e.t === 'notiz') c = `<textarea data-x="1" placeholder="Notiz">${esc(e.x)}</textarea>`;
       else if (e.t === 'bild') c = `<button class="bild" data-bild="1"><img src="${e.p.png}" alt="${esc(blName(o, e))}"><span>Zeichnen und messen</span></button>${skText(e.p) ? `<div class="hin r">${esc(skText(e.p))}</div>` : ''}`;
+      else if (e.t === 'tuerliste') c = listeHtml(e);
       else c = `<div class="felder">${BL[e.t].f.map(([k, n]) => `<label class="f">${n}<span><input data-k="${k}" inputmode="decimal" autocomplete="off" value="${fmtMM(e.v[k])}">mm</span></label>`).join('')}
         ${BL[e.t].ans ? `<label class="f">Anschlag<select data-ans="1"><option value="">–</option>${['links', 'rechts', 'zweiflügelig', 'Schiebetür'].map(x => `<option ${e.ans === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>` : ''}</div>
         <div class="hinw">${hinHtml(e)}</div><input class="bem" data-x="1" placeholder="Bemerkung" value="${esc(e.x)}">`;
@@ -440,6 +462,16 @@ async function neuerOrdner(name) {
   const da = os.find(d => d.name.toLowerCase() === name.toLowerCase()); if (da) return waehleOrdner(da);
   const d = cache({ id: uid(), pid: p.id, name, created: Date.now(), e: [] }); await oSpeichern(d); os.push(d); waehleOrdner(d);
 }
+const zeile = (t, e) => e.z.find(z => z.id === t.closest('tr').dataset.r);
+// Bild zu einer POS: Foto, vorhandenes Bild oder leere Skizze
+function bildWahl(wo) {
+  const dlg = document.createElement('dialog');
+  dlg.innerHTML = `<h2>Bild zu POS ${posStart(o, wo.e) + wo.e.z.indexOf(wo.z)}</h2><div class="zeile"><label class="t">Foto<input type="file" accept="image/*" capture="environment"></label><label class="t h">Bild laden<input type="file" accept="image/*"></label><button class="t h" data-leer="1">Skizze</button><button class="btn sec" data-zu="1">Abbrechen</button></div>`;
+  dlg.onclose = () => dlg.remove();
+  dlg.onclick = ev => { const x = ev.target.dataset; if (x.leer) { dlg.close(); oeffneBild({ p: { bg: null, shapes: [], png: '' } }, false, wo); } else if (x.zu) dlg.close(); };
+  dlg.querySelectorAll('input').forEach(i => { i.onchange = async ev => { ev.stopPropagation(); const f = i.files[0]; if (!f) return; dlg.close(); try { const b = await shrink(f); oeffneBild({ p: { bg: b, shapes: [], png: b } }, true, wo); } catch { toast('Bild konnte nicht gelesen werden', 4000); } }; });
+  document.body.append(dlg); dlg.showModal();
+}
 async function neuerEintrag(e) { const x = { id: uid(), x: '', ...e }; o.e.push(x); await geaendert(x); malBlatt(); const el = document.querySelector(`[data-e="${x.id}"]`); el.scrollIntoView({ block: 'nearest' }); return [x, el]; }
 async function projektFenster(alt) {
   const r = await frage(alt ? 'Projekt ändern' : 'Neues Projekt', [['name', 'Name', alt ? alt.name : ''], ['nr', 'Projektnummer aus WinWorker (falls bekannt)', alt ? alt.nr : ''], ['ort', 'Ort', alt ? alt.ort : '']]);
@@ -460,8 +492,13 @@ document.addEventListener('click', async ev => {
   else if (t.id === 'inst') { const i = installEvt; installEvt = null; i.prompt(); await i.userChoice; malProjekte(); }
   else if (D.a === 'skizze') oeffneBild({ t: 'bild', p: { bg: null, shapes: [], png: '' } });
   else if (D.a === 'notiz') { const [, el] = await neuerEintrag({ t: 'notiz' }); el.querySelector('textarea').focus(); }
-  else if (D.a) { const [, el] = await neuerEintrag({ t: D.a, v: {}, ans: '' }); const f = el.querySelector('input[data-k]'); aktiv(f); if (!laserOn().length) f.focus({ preventScroll: true }); }
+  else if (D.a) { const [, el] = await neuerEintrag(D.a === 'tuerliste' ? { t: D.a, kopf: { aus: '', so: '' }, z: [neueTuer()] } : { t: D.a, v: {}, ans: '' }); const f = el.querySelector('input[data-k]'); aktiv(f); if (!laserOn().length) f.focus({ preventScroll: true }); }
   else if (D.bild) oeffneBild(e);
+  else if (t.id === 'voll') { lsSet('voll', lsGet('voll') === '0' ? null : '0'); malBlatt(); }
+  else if (D.zneu) { const z = neueTuer(e.z[e.z.length - 1]); e.z.push(z); await geaendert(e); malBlatt(); const f = document.querySelector(`[data-r="${z.id}"] input[data-k]`); aktiv(f); f.closest('tr').scrollIntoView({ block: 'center' }); if (!laserOn().length) f.focus({ preventScroll: true }); }
+  else if (D.zdel) { const z = zeile(t, e), n = posStart(o, e) + e.z.indexOf(z); if (tuerLeer(z) || await frage(`POS ${n} löschen?`, [], 'Löschen', 'Maße und Bilder dieser Tür gehen verloren. Die Türen danach rücken auf.')) { e.z.splice(e.z.indexOf(z), 1); await geaendert(e); malBlatt(); } }
+  else if (D.zb) { const z = zeile(t, e); oeffneBild(z.b.find(b => b.id === D.zb), false, { e, z }); }
+  else if (D.zneub) bildWahl({ e, z: zeile(t, e) });
   else if (D.del) { if (await frage(blName(o, e) + ' löschen?', [], 'Löschen', e.um ? 'In OneNote bleibt der Eintrag stehen.' : 'Das lässt sich nicht rückgängig machen.')) { o.e.splice(o.e.indexOf(e), 1); await geaendert(null); malBlatt(); } }
   else if (t.id === 'oedit') { const r = await frage('Ordner umbenennen', [['name', 'Name', o.name]]); if (r && r.name) { o.name = r.name; await geaendert(null); malBlatt(); kopf(); } }
   else if (t.id === 'odel') { if (await frage(`Ordner „${o.name}“ löschen?`, [], 'Löschen', `${o.e.length} Einträge werden vom Tablet gelöscht. Das lässt sich nicht rückgängig machen.`)) { const d = o; d.weg = true; await tx('ordner', 'readwrite', s => s.delete(d.id)); os = os.filter(x => x !== d); o = null; malOrdner(); malBlatt(); if (!breit()) zurueck(); else kopf(); } }
@@ -475,6 +512,20 @@ document.addEventListener('change', async ev => {
   const t = ev.target, D = t.dataset;
   if (t.id === 'foto' || t.id === 'galerie') { const f = t.files[0]; t.value = ''; if (!f) return; try { const d = await shrink(f); oeffneBild({ t: 'bild', p: { bg: d, shapes: [], png: d } }, true); } catch { toast('Bild konnte nicht gelesen werden', 4000); } return; }
   const e = imBlatt(ev); if (!e) return;
+  if (e.t === 'tuerliste' && !D.name) {
+    if (D.kf) e.kopf[D.kf] = t.value.trim();
+    else {
+      const z = zeile(t, e);
+      if (D.k) { if (t.value === fmtMM(z.v[D.k])) return; const mm = parseMM(t.value, settings.unit); if (mm == null) delete z.v[D.k]; else z.v[D.k] = Math.round(mm); t.value = fmtMM(z.v[D.k]); }
+      else if (D.tx) z[D.tx] = t.value.trim();
+      else if (D.w) {
+        if (t.value === '+') { const r = await frage(D.w === 'ra' ? 'Eigener Raum' : 'Eigener Wert', [['x', 'Name', '']], 'Übernehmen'); if (r && r.x) z.w[D.w] = r.x; await geaendert(e); malBlatt(); return; }
+        z.w[D.w] = t.value;
+      }
+      t.closest('.e').querySelector('.hinw').innerHTML = hinHtml(e);
+    }
+    return geaendert(e);
+  }
   if (D.k) {
     if (t.value === fmtMM(e.v[D.k])) return; // unverändert, nicht erneut umrechnen
     const mm = parseMM(t.value, settings.unit); if (mm == null) delete e.v[D.k]; else e.v[D.k] = Math.round(mm);
@@ -485,9 +536,10 @@ document.addEventListener('change', async ev => {
 
 // ---------- Bild und Skizze: Maßlinien ziehen, dann messen ----------
 const COLORS = ['#d32f2f', '#111111', '#1565c0', '#ffffff'];
-async function oeffneBild(e, sofortSichern) {
+async function oeffneBild(e, sofortSichern, wo) { // wo = { e: Türliste, z: Zeile } bei Bildern zu einer POS
   const d = o; // Ordner festhalten
-  if (!d.e.includes(e)) { e.id = uid(); e.x = ''; if (sofortSichern) { d.e.push(e); await geaendert(e, d); malBlatt(); } }
+  const wohin = wo ? wo.z.b : d.e, traeger = wo ? wo.e : e;
+  if (!wohin.includes(e)) { e.id = uid(); if (!wo) e.x = ''; if (sofortSichern) { wohin.push(e); await geaendert(traeger, d); malBlatt(); } }
   const bild = { bg: e.p.bg, shapes: JSON.parse(JSON.stringify(e.p.shapes)) };
   const box = document.createElement('section'); box.id = 'sk';
   box.innerHTML = `<div class="skt">
@@ -495,7 +547,7 @@ async function oeffneBild(e, sofortSichern) {
       ${COLORS.map((c, i) => `<button class="sw" data-c="${c}" style="background:${c}" aria-label="Farbe ${['Rot', 'Schwarz', 'Blau', 'Weiß'][i]}"></button>`).join('')}<i></i><button class="t h" id="undo">Rückgängig</button></div>
     <div class="skf"><canvas></canvas></div>
     <div class="skb"><label class="f"><b id="selname"></b><span><input id="skm" inputmode="decimal" autocomplete="off" placeholder="–">mm</span></label>
-      <button class="btn del" id="seldel">Löschen</button><button class="btn sec" id="skx">Verwerfen</button><button class="btn" id="skok">Fertig</button></div>`;
+      <button class="btn del" id="seldel">Löschen</button>${wo ? '<button class="btn del" id="skdel">Bild löschen</button>' : ''}<button class="btn sec" id="skx">Verwerfen</button><button class="btn" id="skok">Fertig</button></div>`;
   document.body.append(box);
   const cv = box.querySelector('canvas'), ctx = cv.getContext('2d'), inp = box.querySelector('#skm');
   const bg = bild.bg ? await new Promise(r => { const im = new Image(); im.onload = () => r(im); im.onerror = () => r(null); im.src = bild.bg; }) : null;
@@ -595,25 +647,27 @@ async function oeffneBild(e, sofortSichern) {
   cv.onpointercancel = () => { if (zug && zug.los) { bild.shapes[zug.i] = zug.alt; hist.pop(); } zug = cur = null; malen(); };
   inp.onchange = () => { const s = bild.shapes[sel]; if (!s || s.t !== 'line' || inp.value === fmtMM(s.mm)) return; merken(); const mm = parseMM(inp.value, settings.unit); s.mm = mm == null ? null : Math.round(mm); inp.value = fmtMM(s.mm); malen(); sichern(); };
   inp.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); inp.onchange(); weiter(inp); } };
-  const vorher = d.e.includes(e) ? { p: e.p } : null;
+  const vorher = wohin.includes(e) ? { p: e.p } : null;
   async function sichern() { // jeder Messwert liegt sofort auf dem Tablet
     malen(true); e.p = { bg: bild.bg, shapes: JSON.parse(JSON.stringify(bild.shapes)), png: cv.toDataURL('image/jpeg', 0.85) }; malen();
-    if (!d.e.includes(e)) d.e.push(e); await geaendert(e, d);
+    if (!wohin.includes(e)) wohin.push(e); await geaendert(traeger, d);
   }
-  const weg = () => { box.remove(); sk = null; seite = vonSeite; kopf(); if (o) malBlatt(); const el = document.querySelector(`[data-e="${e.id}"]`); if (el) el.scrollIntoView({ block: 'nearest' }); };
+  const weg = () => { box.remove(); sk = null; seite = vonSeite; kopf(); if (o) malBlatt(); const el = document.querySelector(wo ? `[data-zb="${e.id}"], [data-r="${wo.z.id}"]` : `[data-e="${e.id}"]`); if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest' }); };
   box.querySelectorAll('[data-w]').forEach(b => b.onclick = () => { waehleW(b.dataset.w); waehle(-1); });
   box.querySelectorAll('[data-c]').forEach(b => b.onclick = () => waehleF(b.dataset.c));
   box.querySelector('#undo').onclick = () => { if (hist.length) { bild.shapes = JSON.parse(hist.pop()); neu = true; } waehle(-1); };
   box.querySelector('#seldel').onclick = () => { if (sel < 0) return; merken(); bild.shapes.splice(sel, 1); waehle(-1); };
   box.querySelector('#skok').onclick = () => zurueck();
-  let verwerfen = false;
+  let verwerfen = false, loeschen = false;
+  if (wo) box.querySelector('#skdel').onclick = async () => { if (await frage('Bild löschen?', [], 'Löschen', 'Das lässt sich nicht rückgängig machen.')) { loeschen = true; zurueck(); } };
   box.querySelector('#skx').onclick = async () => { if (neu && !await frage('Zeichnung verwerfen?', [], 'Verwerfen', 'Alles seit dem Öffnen geht verloren, auch die Maße.')) return; verwerfen = true; zurueck(); };
   const vonSeite = seite;
   sk = {
     naechste() { const i = bild.shapes.findIndex(s => s.t === 'line' && s.mm == null); waehle(i); }, // mehrere Linien vorzeichnen, dann der Reihe nach messen
     async zu() {
       inp.onchange();
-      if (verwerfen) { if (neu) { if (vorher) { e.p = vorher.p; } else d.e = d.e.filter(x => x !== e); await geaendert(vorher ? e : null, d); } }
+      if (loeschen) { if (wohin.includes(e)) { wohin.splice(wohin.indexOf(e), 1); await geaendert(traeger, d); } }
+      else if (verwerfen) { if (neu) { if (vorher) { e.p = vorher.p; } else if (wohin.includes(e)) wohin.splice(wohin.indexOf(e), 1); await geaendert(wo || vorher ? traeger : null, d); } }
       else if (neu) await sichern();
       weg();
     },
@@ -634,9 +688,16 @@ const TD = 'style="border:1px solid #bbb;padding:4px 8px;font-family:Arial;font-
 function eintragHtml(d, e, bildSrc) {
   const h = `<h3 style="font-family:Arial;color:#4f7500">${esc(blName(d, e))}${e.um ? ` (geändert ${fmtDate(e.m)})` : ''}</h3>`, br = s => esc(s).replace(/\n/g, '<br/>'), pg = s => `<p style="font-family:Arial;font-size:11pt">${s}</p>`;
   if (e.t === 'notiz') return h + pg(br(e.x));
+  if (e.t === 'tuerliste') {
+    const n0 = posStart(d, e), sp = ['POS', 'Bezeichnung', ...TL_VOR.map(x => x[1]), ...TL_MASS.map(x => x[1]), ...TL_NACH.map(x => x[1]), 'Info'], zl = (a, f) => `<tr>${a.map(x => `<td ${TD}>${f ? '<b>' + esc(x) + '</b>' : esc(x)}</td>`).join('')}</tr>`;
+    return h + (e.kopf.aus ? pg('Ausführung Türen: <b>' + esc(e.kopf.aus) + '</b>') : '') + (e.kopf.so ? pg('Sonder: ' + esc(e.kopf.so)) : '')
+      + `<table style="border-collapse:collapse">${zl(sp, true)}${e.z.map((z, i) => zl([n0 + i, z.bez, ...TL_VOR.map(x => z.w[x[0]] || ''), ...TL_MASS.map(x => fmtMM(z.v[x[0]])), ...TL_NACH.map(x => z.w[x[0]] || ''), z.info])).join('')}</table>` + pg('Maße in mm')
+      + (bildSrc === 'inline' ? posBilder(d, e).map(b => b.html(b.png)).join('') : '');
+  }
   if (e.t === 'bild') return h + `<img src="${bildSrc}" width="640"/>` + (skText(e.p) ? pg(`<b>${esc(skText(e.p))}</b> mm`) : '');
   return h + `<table style="border-collapse:collapse">${BL[e.t].f.filter(([k]) => e.v[k] != null).map(([k, n]) => `<tr><td ${TD}>${n}</td><td ${TD}><b>${fmtMM(e.v[k])}</b> mm</td></tr>`).join('')}${e.ans ? `<tr><td ${TD}>Anschlag</td><td ${TD}>${esc(e.ans)}</td></tr>` : ''}${hinweise(e).filter(x => x[1].startsWith('Fläche')).map(x => `<tr><td ${TD}>Berechnet</td><td ${TD}>${esc(x[1])}</td></tr>`).join('') || (Object.keys(e.v).length ? '' : `<tr><td ${TD}>noch keine Maße</td></tr>`)}</table>` + (e.x ? pg(br(e.x)) : '');
 }
+const posBilder = (d, e) => e.z.flatMap((z, i) => z.b.map(b => ({ png: b.p.png, html: src => `<p style="font-family:Arial;font-size:11pt"><b>POS ${posStart(d, e) + i}${z.bez ? ' ' + esc(z.bez) : ''}</b>${skText(b.p) ? ': ' + esc(skText(b.p)) + ' mm' : ''}</p><img src="${src}" width="640"/>` })));
 const seitenKopf = (d, q) => `<p style="font-family:Arial;font-size:14pt;color:#80BD01"><b>Schreinerei Patrick Weiss – Aufmaß ${esc(d.name)}</b></p><p style="font-family:Arial;font-size:11pt">Projekt: <b>${esc(q.name)} ${esc(q.nr)}</b><br/>Datum: ${fmtDate(d.created)}${settings.name ? '<br/>Aufgenommen von: ' + esc(settings.name) : ''}</p>`;
 const dataUrlBlob = d => { const [h, b] = d.split(','); const bin = atob(b); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], { type: h.match(/:(.*?);/)[1] }); };
 
@@ -653,9 +714,10 @@ async function hochladen(d, laut) {
   try {
     while (offen(d)) {
       const teil = []; let bilder = 0; // OneNote nimmt je Aufruf nur wenige Bilder an
-      for (const e of d.e) if (e.m !== e.um) { if (e.t === 'bild' && ++bilder > 4) break; teil.push(e); }
+      for (const e of d.e) if (e.m !== e.um) { if (e.t === 'tuerliste') { if (!teil.length) teil.push(e); break; } if (e.t === 'bild' && ++bilder > 4) break; teil.push(e); }
       const fd = new FormData(), m = teil.map(e => e.m), fotos = [];
-      const inhalt = teil.map(e => { if (e.t === 'bild') fotos.push(e.p.png); return eintragHtml(d, e, 'name:bild' + fotos.length); }).join('');
+      const tl = teil[0].t === 'tuerliste' ? teil[0] : null, ab = tl && tl.hoch && tl.hoch.m === tl.m ? tl.hoch.n : 0, alleB = tl ? posBilder(d, tl) : []; // Türliste einzeln, Bilder zu je 4
+      const inhalt = tl ? (ab ? '' : eintragHtml(d, tl)) + alleB.slice(ab, ab + 4).map(b => { fotos.push(b.png); return b.html('name:bild' + fotos.length); }).join('') : teil.map(e => { if (e.t === 'bild') fotos.push(e.p.png); return eintragHtml(d, e, 'name:bild' + fotos.length); }).join('');
       const anhang = () => fotos.forEach((b, i) => fd.append('bild' + (i + 1), dataUrlBlob(b), `bild${i + 1}.jpg`));
       if (!d.page) {
         fd.append('Presentation', new Blob([`<!DOCTYPE html><html><head><title>Aufmaß ${esc(d.name)}</title></head><body>${seitenKopf(d, q)}${inhalt}</body></html>`], { type: 'text/html' }), 'page.html'); anhang();
@@ -666,9 +728,10 @@ async function hochladen(d, laut) {
         try { await graph(`${basis}/onenote/pages/${d.page}/content`, { method: 'PATCH', body: fd }); }
         catch (e) { // Seite in OneNote gelöscht -> komplett neu anlegen; frische Seiten sind manchmal nur kurz nicht erreichbar
           if (!/^Graph 404/.test(e.message) || Date.now() - d.pageAt < 6e5) throw e;
-          d.page = null; d.e.forEach(x => { x.um = null; }); continue;
+          d.page = null; d.e.forEach(x => { x.um = null; delete x.hoch; }); continue;
         }
       }
+      if (tl && ab + 4 < alleB.length) tl.hoch = { m: m[0], n: ab + 4 }; else
       teil.forEach((e, i) => { e.um = m[i]; }); // während des Uploads geänderte Einträge bleiben offen
       if (!d.weg) await oSpeichern(d);
     }
@@ -684,7 +747,7 @@ async function alleHochladen(laut) {
   if (laut) toast(n ? `${gut} von ${n} Ordnern hochgeladen` : 'Nichts offen', 4000);
 }
 async function teilen() {
-  const html = `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Aufmaß ${esc(o.name)}</title><style>img{max-width:100%;height:auto}</style></head><body>${seitenKopf(o, p)}${o.e.map(e => eintragHtml(o, { ...e, um: null, name: blName(o, e) }, e.p && e.p.png)).join('')}</body></html>`;
+  const html = `<!DOCTYPE html><html lang="de"><head><meta charset="utf-8"><title>Aufmaß ${esc(o.name)}</title><style>img{max-width:100%;height:auto}</style></head><body>${seitenKopf(o, p)}${o.e.map(e => eintragHtml(o, { ...e, um: null, name: blName(o, e) }, e.t === 'tuerliste' ? 'inline' : e.p && e.p.png)).join('')}</body></html>`;
   const titel = `Aufmaß ${p.name} ${o.name}`, file = new File([html], titel.replace(/[^\wäöüÄÖÜß .-]/g, '_') + '.html', { type: 'text/html' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: titel }); } catch {} }
   else { const u = URL.createObjectURL(file), l = document.createElement('a'); l.href = u; l.download = file.name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
