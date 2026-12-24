@@ -274,11 +274,14 @@ async function laserConnect(all) {
     let d = laser.devs.get(dev.id);
     if (!d) {
       d = { dev, name: dev.name || 'Messgerät', on: false }; laser.devs.set(dev.id, d);
-      dev.addEventListener('gattserverdisconnected', () => { if (!d.on) return; d.on = false; laserLog(d.name + ' getrennt'); laserState(); laserReconnect(d, 5); });
+      dev.addEventListener('gattserverdisconnected', () => { if (!d.on) return; d.on = false; laserLog(d.name + ' getrennt'); laserState(); laserReconnect(d, 60); });
     }
     if (d.on) { toast(d.name + ' ist schon verbunden'); return; }
     laserLog('Gerät: ' + (dev.name || dev.id));
-    await laserAttach(d);
+    for (let i = 1; ; i++) { // der erste Versuch schlägt bei diesen Geräten oft fehl, der zweite klappt
+      try { await laserAttach(d, i > 1 ? `verbinde… (${i}. Versuch)` : 'verbinde…'); break; }
+      catch (e) { laserLog(`Versuch ${i}: ${e.message}`); if (e.fremd || i >= 5) throw e; await new Promise(r => setTimeout(r, 1200)); }
+    }
     toast(d.name + ' verbunden');
   } catch (e) {
     laserState(); laserLog('Fehler: ' + e.name + ' ' + e.message);
@@ -288,8 +291,14 @@ async function laserConnect(all) {
     if (await frage('Kein Gerät gewählt', [], 'Alle Geräte zeigen', 'War deins nicht in der Liste?\n1. Messgerät einschalten, Bluetooth am Gerät an.\n2. Die alte Aufmaß-App ganz schließen. Ein Gerät, das dort verbunden ist, taucht hier nicht auf.\n3. Der Bosch heißt in der Liste „Unbekanntes Gerät“.', '')) laserConnect(true);
   }
 }
-async function laserAttach(d) {
-  laserState('verbinde…');
+function laserAttach(d, text) { // je Gerät nur ein Verbindungsaufbau gleichzeitig, höchstens 15 s
+  if (text) laserState(text);
+  if (d.lauf) return d.lauf;
+  let uhr; const zeit = new Promise((_, nein) => { uhr = setTimeout(() => nein(new Error('Gerät antwortet nicht')), 15000); });
+  d.lauf = Promise.race([laserAufbau(d), zeit]).catch(e => { try { d.dev.gatt.disconnect(); } catch {} throw e; }).finally(() => { clearTimeout(uhr); d.lauf = null; });
+  return d.lauf;
+}
+async function laserAufbau(d) {
   const srv = await d.dev.gatt.connect();
   const service = async u => { try { return await srv.getPrimaryService(u); } catch (e) { if (e.name === 'NotFoundError') return null; throw e; } };
   const listen = async (svc, uuid, fn) => {
@@ -305,12 +314,12 @@ async function laserAttach(d) {
   } else if ((svc = await service(SOLA_SVC))) {
     d.name = 'Solaflex';
     await listen(svc, SOLA_CHR, onSolaData);
-  } else { d.dev.gatt.disconnect(); throw new Error('Dieses Gerät kennt die App nicht'); }
+  } else throw Object.assign(new Error('Dieses Gerät kennt die App nicht'), { fremd: true });
   d.on = true; laserLog(d.name + ' verbunden'); laserState();
 }
 async function laserReconnect(d, tries) {
-  while (tries-- > 0 && !d.on) {
-    await new Promise(r => setTimeout(r, 2000));
+  for (let i = 0; i < tries && !d.on; i++) { // auch nach dem Einschlafen des Geräts wieder verbinden, etwa 5 Minuten lang
+    await new Promise(r => setTimeout(r, i < 5 ? 2000 : 5000));
     if (d.on) return;
     try { await laserAttach(d); } catch (e) { laserLog(d.name + ' Neuverbindung: ' + e.message); laserState(); }
   }
