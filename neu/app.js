@@ -58,11 +58,11 @@ function parseMM(str, unit) {
 const pic = p => typeof p === 'string' ? { bg: p, shapes: [], png: p } : p;
 
 // Eigenes Eingabefenster statt prompt/confirm. felder: [[Schlüssel, Name, Wert]]; Ergebnis: Objekt oder null
-function frage(titel, felder = [], ok = 'Speichern', text = '') {
+function frage(titel, felder = [], ok = 'Speichern', text = '', art = felder.length ? '' : ' del') {
   return new Promise(res => {
     const d = document.createElement('dialog');
     d.innerHTML = `<form method="dialog"><h2>${esc(titel)}</h2>${text ? `<p>${esc(text)}</p>` : ''}${felder.map(([k, l, v]) => `<label>${esc(l)}<input name="${k}" value="${esc(v)}" autocomplete="off"></label>`).join('')}
-      <div class="zeile"><button class="btn${felder.length ? '' : ' del'}" value="ok">${esc(ok)}</button><button class="btn sec" value="" formnovalidate>Abbrechen</button></div></form>`;
+      <div class="zeile"><button class="btn${art}" value="ok">${esc(ok)}</button><button class="btn sec" value="" formnovalidate>Abbrechen</button></div></form>`;
     d.onclose = () => { const r = d.returnValue === 'ok' ? Object.fromEntries([...new FormData(d.firstChild)].map(([k, v]) => [k, v.trim()])) : null; d.remove(); res(r); };
     document.body.append(d); d.showModal();
     const i = d.querySelector('input'); if (i) { i.focus(); i.select(); }
@@ -251,8 +251,13 @@ function laserState(busy) {
   b.className = 'pill ' + (busy ? 'busy' : on.length ? 'on' : '');
 }
 
+async function nurChrome() {
+  if (!await frage('Hier geht kein Bluetooth', [], 'Link kopieren', 'Dieses Fenster kann keine Messgeräte verbinden. Öffne die App direkt in Chrome, am Tablet oder am PC:\n' + redirectUri(), '')) return;
+  try { await navigator.clipboard.writeText(redirectUri()); toast('Link kopiert – in Chrome einfügen', 4000); } catch { toast('Kopieren ging nicht. Adresse: ' + redirectUri(), 8000); }
+}
 async function laserConnect(all) {
-  if (!navigator.bluetooth) { toast('Bluetooth geht nur in Chrome auf Android/Windows', 5000); return; }
+  if (!navigator.bluetooth) return nurChrome();
+  const start = Date.now();
   try {
     const optionalServices = [GLM_SVC, SOLA_SVC];
     const dev = await navigator.bluetooth.requestDevice(all ? { acceptAllDevices: true, optionalServices }
@@ -266,7 +271,13 @@ async function laserConnect(all) {
     laserLog('Gerät: ' + (dev.name || dev.id));
     await laserAttach(d);
     toast(d.name + ' verbunden');
-  } catch (e) { laserState(); if (e.name !== 'NotFoundError') { toast('Messgerät: ' + e.message, 5000); laserLog('Fehler: ' + e.message); } }
+  } catch (e) {
+    laserState(); laserLog('Fehler: ' + e.name + ' ' + e.message);
+    if (e.name !== 'NotFoundError') { frage('Verbindung hat nicht geklappt', [], 'Nochmal', 'Gerät aus- und wieder einschalten und nah ans Tablet halten.\nMeldung: ' + e.message, '').then(r => r && laserConnect(all)); return; }
+    if (navigator.bluetooth.getAvailability && !await navigator.bluetooth.getAvailability()) { toast('Bluetooth ist ausgeschaltet – bitte einschalten', 6000); return; }
+    if (Date.now() - start < 300) return nurChrome(); // Vorschaufenster brechen die Auswahl sofort selbst ab, so schnell tippt niemand
+    if (await frage('Kein Gerät gewählt', [], 'Alle Geräte zeigen', 'War deins nicht in der Liste?\n1. Messgerät einschalten, Bluetooth am Gerät an.\n2. Die alte Aufmaß-App ganz schließen. Ein Gerät, das dort verbunden ist, taucht hier nicht auf.\n3. Der Bosch heißt in der Liste „Unbekanntes Gerät“.', '')) laserConnect(true);
+  }
 }
 async function laserAttach(d) {
   laserState('verbinde…');

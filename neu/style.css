@@ -62,7 +62,7 @@ input,select,textarea{border:1px solid var(--bd);border-radius:8px;background:#f
 .sw{width:42px;height:42px;border-radius:50%;border:2px solid #999}.sw.on{outline:4px solid var(--g);outline-offset:1px}
 .skb{align-items:flex-end}.skb .f{flex:1 1 230px;max-width:420px}.skb .f b{color:var(--tx);font-size:15px}.skb #skx{margin-left:auto}
 dialog{border:0;border-radius:12px;padding:20px;width:min(440px,calc(100vw - 32px));color:var(--tx)}dialog::backdrop{background:rgba(0,0,0,.45)}
-dialog h2{font-size:19px;color:var(--tx);margin-bottom:10px}dialog label{display:block;margin:10px 0;color:var(--mu);font-size:14px}dialog input{margin-top:4px;color:var(--tx);font-size:18px}
+dialog p{white-space:pre-line;overflow-wrap:anywhere;margin:8px 0}dialog h2{font-size:19px;color:var(--tx);margin-bottom:10px}dialog label{display:block;margin:10px 0;color:var(--mu);font-size:14px}dialog input{margin-top:4px;color:var(--tx);font-size:18px}
 .zeile{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
 .toast{position:fixed;left:50%;top:66px;pointer-events:none;transform:translateX(-50%);background:#333;color:#fff;padding:12px 18px;border-radius:8px;z-index:9;max-width:90%;width:max-content}
 pre.log{background:#111;color:#bfe;font-size:12px;padding:10px;border-radius:6px;max-height:260px;overflow:auto;white-space:pre-wrap}
