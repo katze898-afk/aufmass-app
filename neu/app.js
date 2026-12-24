@@ -3,13 +3,15 @@
    Projekt -> Ordner (Küche, Flur …) -> Aufmaßblatt mit Maßen, Bildern, Skizzen, Notizen
    - offline: alle Daten in IndexedDB auf dem Tablet
    - Messwerte: Bosch GLM und Solaflex per Web Bluetooth, Nedo als Bluetooth-Tastatur
-   - Ablage: je Ordner eine OneNote-Seite im Projekt-Abschnitt des Team-Notizbuchs */
+   - Ablage: je Ordner eine OneNote-Seite im Projekt-Abschnitt des Team-Notizbuchs
+   - Abgleich: Tablet und Büro teilen sich die Aufmaße über Dateien im Team „Projekte“ */
 
 const TENANT_DEFAULT = 'adaf1c24-d253-4d9a-9d2a-20398cfda7b3';
+const CLIENT_ID = 'e66a957a-e250-40e2-87c3-00ef4971e174'; // Entra-App „Aufmaß Schreinerei Patrick Weiss“, kein Geheimnis
 const TEAM_ID = '95bcb7a3-42ef-4c56-98ab-bf52dacac698'; // Team „Projekte“
 const TEAM_NOTEBOOK = 'Notizbuch für Projekte';
 const ALT_NOTEBOOK = 'Kunden Termine'; // ältere Projekte
-const SCOPES = 'Notes.ReadWrite.All User.Read offline_access';
+const SCOPES = 'Files.ReadWrite.All Notes.ReadWrite.All User.Read offline_access';
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 
 // Aufmaßblätter: f = Felder [Schlüssel, Name], ans = Auswahl Anschlag
@@ -52,6 +54,7 @@ const fmtMM = v => (v == null || v === '' || isNaN(v)) ? '' : String(Math.round(
 function toast(msg, ms = 2500) { const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.add('hidden'), ms); }
 function lsGet(k) { try { return localStorage.getItem(k); } catch { return null; } }
 function lsSet(k, v) { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} }
+const GERAET = lsGet('geraet') || uid(); lsSet('geraet', GERAET); // wer zuletzt geändert hat, legt auch in OneNote ab
 
 // Text vom Messgerät/Tastatur -> mm
 function parseMM(str, unit) {
@@ -89,12 +92,18 @@ let _db;
 function db() {
   if (_db) return Promise.resolve(_db);
   return new Promise((res, rej) => {
-    const r = indexedDB.open('aufmass-neu', 1);
+    const r = indexedDB.open('aufmass-neu', 2);
     r.onupgradeneeded = () => {
       const d = r.result, da = n => d.objectStoreNames.contains(n);
       if (!da('kv')) d.createObjectStore('kv');
       if (!da('projekte')) d.createObjectStore('projekte', { keyPath: 'id' });
       if (!da('ordner')) d.createObjectStore('ordner', { keyPath: 'id' }).createIndex('pid', 'pid');
+      if (!da('basis')) d.createObjectStore('basis', { keyPath: 'id' }); // zuletzt abgeglichener Stand
+      if (!da('marke')) { // hier geändert, noch nicht abgeglichen; vorhandene Aufmaße gehen beim ersten Abgleich mit
+        const m = d.createObjectStore('marke', { keyPath: 'id' }), t = r.transaction;
+        t.objectStore('ordner').getAllKeys().onsuccess = e => e.target.result.forEach(k => m.put({ id: 'o-' + k, t: 'v1' }));
+        t.objectStore('projekte').getAll().onsuccess = e => e.target.result.forEach(q => { if (q.quelle === 'hand') m.put({ id: 'p-' + q.id, t: 'v1' }); });
+      }
     };
     r.onblocked = () => toast('Bitte die App in anderen Fenstern schließen', 8000);
     r.onsuccess = () => { _db = r.result; _db.onversionchange = () => { _db.close(); _db = null; }; res(_db); };
@@ -115,11 +124,14 @@ const KV = {
 };
 let P = [];              // alle Projekte (klein, ohne Inhalte)
 const OC = new Map();    // geladene Ordner: genau ein Objekt je Ordner, damit Upload und Bearbeitung sich nicht überschreiben
+const marken = new Set(); // noch nicht abgeglichene Dateien
+const merke = (id, weg) => { marken.add(id); return { id, t: uid(), ...(weg ? { weg } : {}) }; };
 const pSpeichern = p => tx('projekte', 'readwrite', s => s.put(p));
-async function oSpeichern(o) { try { await tx('ordner', 'readwrite', s => s.put(o)); } catch (e) { toast('Speichern fehlgeschlagen: ' + (e && e.message || 'Speicher voll?'), 8000); throw e; } }
+const pGeaendert = p => { p.m = Date.now(); const m = merke('p-' + p.id); bald(); return tx(['projekte', 'marke'], 'readwrite', (s, k) => { s.put(p); if (p.quelle === 'hand') k.put(m); }); };
+async function oSpeichern(o) { try { const m = merke('o-' + o.id); await tx(['ordner', 'marke'], 'readwrite', (s, k) => { s.put(o); k.put(m); }); bald(); } catch (e) { toast('Speichern fehlgeschlagen: ' + (e && e.message || 'Speicher voll?'), 8000); throw e; } }
 const cache = o => { if (!OC.has(o.id)) OC.set(o.id, o); return OC.get(o.id); };
 const ordnerVon = async pid => (await tx('ordner', 'readonly', s => s.index('pid').getAll(pid))).map(cache).filter(o => !o.weg).sort((a, b) => a.created - b.created);
-const offen = o => o.e.some(e => e.m !== e.um);
+const offen = (o, nurEigene) => o.e.some(e => dran(e, nurEigene)), dran = (e, nurEigene) => e.m !== e.um && !(nurEigene && e.g && e.g !== GERAET);
 const nrVon = s => (String(s).match(/(\d{7})\s*$/) || [])[1] || '';
 
 // Datenbank der bisherigen App nur lesen; gibt es sie nicht, wird auch keine angelegt
@@ -156,12 +168,12 @@ async function umziehen() {
       for (const f of it.photos || []) o.e.push(neu({ t: 'bild', name: it.label, p: pic(f) }));
     }
   }
-  await tx(['projekte', 'ordner', 'kv'], 'readwrite', (sp, so, sk) => { ps.forEach(p => sp.put(p)); os.forEach(o => so.put(o)); sk.put([...da, ...alt.map(a => a.id)], 'umzug'); });
+  await tx(['projekte', 'ordner', 'kv', 'marke'], 'readwrite', (sp, so, sk, sm) => { ps.forEach(p => { sp.put(p); if (p.quelle === 'hand') sm.put(merke('p-' + p.id)); }); os.forEach(o => { so.put(o); sm.put(merke('o-' + o.id)); }); sk.put([...da, ...alt.map(a => a.id)], 'umzug'); });
   return alt.length;
 }
 
 // ---------- Einstellungen ----------
-let settings = { name: '', clientId: '', tenantId: TENANT_DEFAULT, unit: 'auto' };
+let settings = { name: '', konto: '', unit: 'auto' };
 async function loadSettings() { Object.assign(settings, (await KV.get('settings')) || {}); }
 async function saveSettings() { await KV.set('settings', settings); }
 
@@ -169,22 +181,21 @@ async function saveSettings() { await KV.set('settings', settings); }
 const auth = { access: null, exp: 0 };
 const b64url = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const redirectUri = () => location.origin + location.pathname;
-const authority = () => `https://login.microsoftonline.com/${settings.tenantId || TENANT_DEFAULT}/oauth2/v2.0`;
+const authority = () => `https://login.microsoftonline.com/${TENANT_DEFAULT}/oauth2/v2.0`;
 
-async function login() {
-  if (!settings.clientId) { toast('Zuerst App-ID in den Einstellungen eintragen'); return; }
+async function login(still) { // still = ohne Rückfrage erneuern, die Anmeldung gilt bei Microsoft nur 24 Stunden
   if (!navigator.onLine) { toast('Anmelden geht nur mit Internet'); return; }
   const verifier = b64url(crypto.getRandomValues(new Uint8Array(48)));
   const challenge = b64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
   const state = uid();
-  lsSet('pkce', JSON.stringify({ verifier, state }));
-  const p = new URLSearchParams({ client_id: settings.clientId, response_type: 'code', redirect_uri: redirectUri(), scope: SCOPES, code_challenge: challenge, code_challenge_method: 'S256', state, prompt: 'select_account' });
+  lsSet('pkce', JSON.stringify({ verifier, state, still: !!still }));
+  const p = new URLSearchParams({ client_id: CLIENT_ID, response_type: 'code', redirect_uri: redirectUri(), scope: SCOPES, code_challenge: challenge, code_challenge_method: 'S256', state, prompt: still ? 'none' : 'select_account', ...(settings.konto ? { login_hint: settings.konto } : {}) });
   location.href = `${authority()}/authorize?${p}`;
 }
 async function tokenRequest(body) {
-  const r = await fetch(`${authority()}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: settings.clientId, scope: SCOPES, ...body }) });
+  const r = await fetch(`${authority()}/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: CLIENT_ID, scope: SCOPES, ...body }) });
   const j = await r.json();
-  if (!r.ok) throw new Error(j.error_description || j.error || 'Anmeldung fehlgeschlagen');
+  if (!r.ok) throw Object.assign(new Error(j.error_description || j.error || 'Anmeldung fehlgeschlagen'), { status: r.status });
   auth.access = j.access_token; auth.exp = Date.now() + (j.expires_in - 120) * 1000;
   if (j.refresh_token) await KV.set('refresh', j.refresh_token);
   return auth.access;
@@ -193,10 +204,11 @@ async function handleRedirect() {
   const q = new URLSearchParams(location.search);
   if (!q.has('code') && !q.has('error')) return;
   history.replaceState(null, '', redirectUri());
-  if (q.has('error')) { toast('Anmeldung: ' + (q.get('error_description') || q.get('error')), 6000); return; }
   const pk = JSON.parse(lsGet('pkce') || '{}'); lsSet('pkce', null);
+  if (q.has('error')) { if (!pk.still) toast('Anmeldung: ' + (q.get('error_description') || q.get('error')), 6000); return; }
   if (pk.state !== q.get('state')) { toast('Anmeldung abgebrochen (state)'); return; }
-  try { await tokenRequest({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: redirectUri(), code_verifier: pk.verifier }); toast('Angemeldet'); refreshProjects(); }
+  try { await tokenRequest({ grant_type: 'authorization_code', code: q.get('code'), redirect_uri: redirectUri(), code_verifier: pk.verifier }); if (!pk.still) toast('Angemeldet');
+    const ich = await graph('/me?$select=displayName,userPrincipalName'); settings.konto = ich.userPrincipalName; if (!settings.name) settings.name = ich.displayName; await saveSettings(); }
   catch (e) { toast(e.message, 6000); }
 }
 async function getToken() {
@@ -204,7 +216,7 @@ async function getToken() {
   const rt = await KV.get('refresh');
   if (!rt) throw new Error('LOGIN');
   try { return await tokenRequest({ grant_type: 'refresh_token', refresh_token: rt }); }
-  catch (e) { if (e instanceof TypeError) throw new Error('Kein Netz'); await KV.set('refresh', null); throw new Error('LOGIN'); } // Funkloch meldet nicht ab
+  catch (e) { if (!(e.status >= 400 && e.status < 500 && e.status !== 429)) throw new Error('Kein Netz'); await KV.set('refresh', null); throw new Error('LOGIN'); } // Funkloch meldet nicht ab
 }
 async function graph(path, opt = {}) {
   const tok = await getToken();
@@ -222,7 +234,6 @@ async function abschnitte(basis, buch) {
   return out;
 }
 async function refreshProjects(still) {
-  if (!settings.clientId) return;
   const liste = new Map();
   const dazu = (s, team) => {
     const plus = !s.displayName.includes(' ') && s.displayName.includes('+');
@@ -235,7 +246,7 @@ async function refreshProjects(still) {
   } catch (e) { if (!still) toast(e.message === 'LOGIN' ? 'Bitte anmelden (Einstellungen)' : e.message, 5000); return; }
   const neu = [];
   liste.forEach(x => {
-    let p = P.find(q => (x.nr && q.nr === x.nr) || q.sec === x.sec);
+    let p = P.find(q => (x.nr && q.nr === x.nr) || q.sec === x.sec || (!x.nr && !q.nr && !q.sec && q.quelle === 'onenote' && q.name === x.name));
     if (!p) { p = { id: uid(), ort: '', quelle: 'onenote', used: 0 }; P.push(p); }
     if (p.quelle === 'onenote') p.name = x.name;
     Object.assign(p, { nr: x.nr || p.nr || '', sec: x.sec, team: x.team }); neu.push(p);
@@ -406,13 +417,15 @@ function malProjekte() {
     + (l.length > 80 ? '<p class="leer">Weitere über die Suche.</p>' : '') + (l.length ? '' : `<p class="leer">${q ? 'Kein Projekt gefunden.' : 'Noch kein Projekt. Leg oben eins an.'}</p>`)
     + (installEvt ? '<div class="neu"><button class="btn sec" id="inst">App installieren</button></div>' : '');
 }
-const stand = x => !x.e.length ? 'leer' : !offen(x) ? 'in OneNote' : p.sec ? 'wartet auf Upload' : 'auf dem Tablet';
+const stand = x => (marken.has('o-' + x.id) ? 'nur auf diesem Gerät' : 'abgeglichen') + (x.e.length && !offen(x) ? ', in OneNote' : '');
 function malOrdner() {
   if (!p) { $('#ol').innerHTML = '<p class="leer">Wähle ein Projekt.</p>'; return; }
+  const alt = $('#oname'), name = alt ? alt.value : '', fokus = alt && document.activeElement === alt;
   $('#ol').innerHTML = `<div class="sph"><h2>Ordner</h2>${p.quelle === 'hand' ? '<button class="x" id="pedit">Projekt ändern</button>' : ''}</div>`
     + os.map(d => `<button class="z ${o && d.id === o.id ? 'on' : ''}" data-o="${d.id}">${esc(d.name)}<small>${d.e.length} ${d.e.length === 1 ? 'Eintrag' : 'Einträge'}, ${stand(d)}</small></button>`).join('')
     + `<div class="neu"><h2>Neuer Ordner</h2><form id="oneu"><input id="oname" placeholder="Eigener Name" aria-label="Name des Ordners" autocomplete="off"><button class="btn">Anlegen</button></form>
        <div class="chips">${Object.keys(ART).map(a => a === 'Tür' ? 'Türen' : a).filter(a => !os.some(d => d.name === a)).map(a => `<button class="chip" data-neu="${a}">${a}</button>`).join('')}</div></div>`;
+  if (name) $('#oname').value = name; if (fokus) $('#oname').focus({ preventScroll: true });
 }
 const linien = b => b.shapes.filter(s => s.t === 'line');
 const skText = b => linien(b).filter(s => s.mm != null).map(s => `${s.n} = ${fmtMM(s.mm)}`).join(', ');
@@ -461,7 +474,7 @@ function malBlatt() {
     + `<i></i><label class="t h">Foto<input id="foto" type="file" accept="image/*" capture="environment"></label><label class="t h">Bild laden<input id="galerie" type="file" accept="image/*"></label><button class="t h" data-a="skizze">Skizze</button><button class="t h" data-a="frei">Freies Maß</button><button class="t h" data-a="notiz">Notiz</button>`;
 }
 async function geaendert(e, d = o) { // Eintrag geändert -> speichern, Stand anzeigen
-  if (e) e.m = Math.max(Date.now(), (e.m || 0) + 1);
+  if (e) { e.m = Math.max(Date.now(), (e.m || 0) + 1); e.g = GERAET; }
   await oSpeichern(d);
   if (d === o && $('#sub')) $('#sub').innerHTML = subText();
   malOrdner();
@@ -476,7 +489,7 @@ function waehleOrdner(d) { if (o && o !== d) hochladen(o); o = d; malOrdner(); m
 async function neuerOrdner(name) {
   name = name.trim(); if (!name) { toast('Bitte einen Namen eingeben'); $('#oname').focus(); return; }
   const da = os.find(d => d.name.toLowerCase() === name.toLowerCase()); if (da) return waehleOrdner(da);
-  const d = cache({ id: uid(), pid: p.id, name, created: Date.now(), e: [] }); await oSpeichern(d); os.push(d); waehleOrdner(d);
+  const d = cache({ id: uid(), pid: p.id, name, created: Date.now(), e: [] }); await oSpeichern(d); os.push(d); $('#oname').value = ''; waehleOrdner(d);
 }
 const zeile = (t, e) => e.z.find(z => z.id === t.closest('tr').dataset.r);
 // Bild zu einer POS: Foto, vorhandenes Bild oder leere Skizze
@@ -493,8 +506,8 @@ async function projektFenster(alt) {
   const r = await frage(alt ? 'Projekt ändern' : 'Neues Projekt', [['name', 'Name', alt ? alt.name : ''], ['nr', 'Projektnummer aus WinWorker (falls bekannt)', alt ? alt.nr : ''], ['ort', 'Ort', alt ? alt.ort : '']]);
   if (!r) return; if (!r.name) { toast('Ohne Namen geht es nicht'); return; }
   const da = r.nr && P.find(x => x.nr === r.nr && x !== alt && !x.weg); if (da) { toast('Diese Nummer gibt es schon: ' + da.name, 4000); if (!alt) waehleProjekt(da.id); return; }
-  if (alt) { Object.assign(alt, r); await pSpeichern(alt); malProjekte(); malOrdner(); if (o) malBlatt(); kopf(); return; }
-  const n = { id: uid(), ...r, quelle: 'hand', sec: null, team: false, used: Date.now() }; P.push(n); await pSpeichern(n); $('#such').value = ''; waehleProjekt(n.id);
+  if (alt) { Object.assign(alt, r); await pGeaendert(alt); malProjekte(); malOrdner(); if (o) malBlatt(); kopf(); return; }
+  const n = { id: uid(), ...r, quelle: 'hand', sec: null, team: false, used: Date.now() }; P.push(n); await pGeaendert(n); $('#such').value = ''; waehleProjekt(n.id);
 }
 
 document.addEventListener('click', async ev => {
@@ -517,7 +530,7 @@ document.addEventListener('click', async ev => {
   else if (D.zneub) bildWahl({ e, z: zeile(t, e) });
   else if (D.del) { if (await frage(blName(o, e) + ' löschen?', [], 'Löschen', e.um ? 'In OneNote bleibt der Eintrag stehen.' : 'Das lässt sich nicht rückgängig machen.')) { o.e.splice(o.e.indexOf(e), 1); await geaendert(null); malBlatt(); } }
   else if (t.id === 'oedit') { const r = await frage('Ordner umbenennen', [['name', 'Name', o.name]]); if (r && r.name) { o.name = r.name; await geaendert(null); malBlatt(); kopf(); } }
-  else if (t.id === 'odel') { if (await frage(`Ordner „${o.name}“ löschen?`, [], 'Löschen', `${o.e.length} Einträge werden vom Tablet gelöscht. Das lässt sich nicht rückgängig machen.`)) { const d = o; d.weg = true; await tx('ordner', 'readwrite', s => s.delete(d.id)); os = os.filter(x => x !== d); o = null; malOrdner(); malBlatt(); if (!breit()) zurueck(); else kopf(); } }
+  else if (t.id === 'odel') { if (await frage(`Ordner „${o.name}“ löschen?`, [], 'Löschen', `${o.e.length} Einträge werden auf allen Geräten gelöscht. Das lässt sich nicht rückgängig machen.`)) { const d = o; d.weg = true; const mk = merke('o-' + d.id, true); await tx(['ordner', 'marke'], 'readwrite', (s, k) => { s.delete(d.id); k.put(mk); }); bald(); os = os.filter(x => x !== d); o = null; malOrdner(); malBlatt(); if (!breit()) zurueck(); else kopf(); } }
   else if (t.id === 'oteil') teilen();
 });
 document.addEventListener('submit', ev => { if (ev.target.id === 'oneu') { ev.preventDefault(); neuerOrdner($('#oname').value); } });
@@ -719,19 +732,20 @@ const seitenKopf = (d, q) => `<p style="font-family:Arial;font-size:14pt;color:#
 const dataUrlBlob = d => { const [h, b] = d.split(','); const bin = atob(b); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return new Blob([u], { type: h.match(/:(.*?);/)[1] }); };
 
 let laeuft = false;
-async function hochladen(d, laut) {
+async function hochladen(d, laut, alle = laut) { // von selbst nur, was dieses Gerät geändert hat, sonst läge es doppelt in OneNote
   const q = d && P.find(x => x.id === d.pid), sag = t => { if (laut) toast(t, 5000); return false; };
-  if (!d || !q || !offen(d)) return sag('Alles hochgeladen');
+  if (!d || !q || !offen(d, !alle)) return sag('Alles hochgeladen');
   if (!q.sec) return sag('Dieses Projekt ist noch nicht mit OneNote verbunden');
-  if (!navigator.onLine) return sag('Kein Netz – bleibt auf dem Tablet gespeichert');
-  if (!settings.clientId) return sag('Die Microsoft-Anmeldung ist noch nicht eingerichtet');
+  if (!navigator.onLine) return sag('Kein Netz – bleibt auf dem Gerät gespeichert');
   if (laeuft) return false;
+  await abgleich(); // Seite könnte schon von einem anderen Gerät angelegt sein
+  if (laeuft || d.weg) return false;
   laeuft = true;
   const basis = q.team ? '/groups/' + TEAM_ID : '/me';
   try {
-    while (offen(d)) {
+    while (offen(d, !alle)) {
       const teil = []; let bilder = 0; // OneNote nimmt je Aufruf nur wenige Bilder an
-      for (const e of d.e) if (e.m !== e.um) { if (LISTE[e.t]) { if (!teil.length) teil.push(e); break; } if (e.t === 'bild' && ++bilder > 4) break; teil.push(e); }
+      for (const e of d.e) if (dran(e, !alle)) { if (LISTE[e.t]) { if (!teil.length) teil.push(e); break; } if (e.t === 'bild' && ++bilder > 4) break; teil.push(e); }
       const fd = new FormData(), m = teil.map(e => e.m), fotos = [];
       const tl = LISTE[teil[0].t] ? teil[0] : null, ab = tl && tl.hoch && tl.hoch.m === tl.m ? tl.hoch.n : 0, alleB = tl ? posBilder(d, tl) : []; // Liste einzeln, Bilder zu je 4
       const inhalt = tl ? (ab ? '' : eintragHtml(d, tl)) + alleB.slice(ab, ab + 4).map(b => { fotos.push(b.png); return b.html('name:bild' + fotos.length); }).join('') : teil.map(e => { if (e.t === 'bild') fotos.push(e.p.png); return eintragHtml(d, e, 'name:bild' + fotos.length); }).join('');
@@ -755,12 +769,12 @@ async function hochladen(d, laut) {
     if (laut) toast('In OneNote abgelegt: ' + d.name);
     return true;
   } catch (e) { return sag(e.message === 'LOGIN' ? 'Bitte anmelden (Einstellungen)' : e.message); }
-  finally { laeuft = false; if (p && d.pid === p.id && seite !== 'e') { malOrdner(); if (d === o && $('#sub')) $('#sub').innerHTML = subText(); } }
+  finally { laeuft = false; bald(); if (p && d.pid === p.id && seite !== 'e') { malOrdner(); if (d === o && $('#sub')) $('#sub').innerHTML = subText(); } }
 }
 async function alleHochladen(laut) {
-  if (!settings.clientId || !navigator.onLine) return laut ? hochladen(o, true) : undefined;
+  if (!navigator.onLine) { if (laut) toast('Kein Netz – bleibt auf dem Gerät gespeichert', 4000); return; }
   let gut = 0, n = 0;
-  for (const roh of await tx('ordner', 'readonly', s => s.getAll())) { const d = cache(roh); if (d.weg || !offen(d) || !(P.find(x => x.id === d.pid) || {}).sec) continue; n++; if (await hochladen(d)) gut++; }
+  for (const roh of await tx('ordner', 'readonly', s => s.getAll())) { const d = cache(roh); if (d.weg || !offen(d, !laut) || !(P.find(x => x.id === d.pid) || {}).sec) continue; n++; if (await hochladen(d, false, laut)) gut++; }
   if (laut) toast(n ? `${gut} von ${n} Ordnern hochgeladen` : 'Nichts offen', 4000);
 }
 async function teilen() {
@@ -768,6 +782,217 @@ async function teilen() {
   const titel = `Aufmaß ${p.name} ${o.name}`, file = new File([html], titel.replace(/[^\wäöüÄÖÜß .-]/g, '_') + '.html', { type: 'text/html' });
   if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title: titel }); } catch {} }
   else { const u = URL.createObjectURL(file), l = document.createElement('a'); l.href = u; l.download = file.name; l.click(); setTimeout(() => URL.revokeObjectURL(u), 5000); }
+}
+
+// ---------- Abgleich zwischen den Geräten: Dateien im Team „Projekte“ ----------
+// Daten/o-<id>.json je Ordner, Daten/p-<id>.json je von Hand angelegtem Projekt, Bilder/<prüfsumme>.jpg (ändern sich nie).
+// Jedes Gerät merkt sich den zuletzt abgeglichenen Stand („basis“). Daraus ergibt sich, wer was geändert hat:
+// verschiedene Felder werden zusammengeführt, beim selben Feld gilt die letzte Änderung. Gelöschtes bleibt als Vermerk { weg: true } stehen.
+const ABLAGE = `/groups/${TEAM_ID}/drive/root:/Aufmass-App`;
+const BA = new Map();       // Datei -> { id, etag, j }
+const REF = new WeakMap();  // Bild -> { bg, png } als Verweise auf Bilddateien
+let bekannt = new Set();    // Bilder, die schon im Team liegen
+const basisSetzen = (id, etag, j) => { const b = { id, etag, j }; BA.set(id, b); return tx('basis', 'readwrite', s => s.put(b)); };
+const markeWeg = (id, m) => m && tx('marke', 'readwrite', s => { const g = s.get(id); g.onsuccess = () => { if (g.result && g.result.t === m.t) { s.delete(id); marken.delete(id); } }; }); // zwischendurch erneut geändert -> Marke bleibt
+const kan = x => JSON.stringify(x, (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(n => [n, v[n]])) : v);
+const inhaltVon = x => x && kan({ ...x, m: 0, um: 0, hoch: 0, g: 0 });
+const mitId = a => Array.isArray(a) && a.every(x => x && x.id);
+
+// b = letzter gemeinsamer Stand, l = hier, r = im Team, n = hier ist neuer
+function mische(b, l, r, n, k) {
+  const L = kan(l), R = kan(r), B = kan(b);
+  if (L === R || B === R) return l;
+  if (B === L) return r;
+  if (k !== 'p' && mitId(l) && mitId(r)) return mischeListe(mitId(b) ? b : [], l, r, n);
+  if (k !== 'p' && l && r && typeof l === 'object' && typeof r === 'object' && !Array.isArray(l) && !Array.isArray(r)) {
+    const out = {};
+    for (const f of new Set([...Object.keys(r), ...Object.keys(l)])) { const w = mische(b ? b[f] : undefined, l[f], r[f], n, f); if (w !== undefined) out[f] = w; }
+    return out;
+  }
+  return n ? l : r;
+}
+function mischeListe(b, l, r, n) {
+  const out = [], von = (a, id) => a.find(x => x.id === id);
+  for (const x of r) {
+    const h = von(l, x.id), v = von(b, x.id);
+    if (!h) { if (!v || inhaltVon(x) !== inhaltVon(v)) out.push(x); continue; } // hier gelöscht, außer dort wurde es noch geändert
+    const neuer = h.m || x.m ? (h.m || 0) >= (x.m || 0) : n, y = mische(v, h, x, neuer);
+    if (h.m && inhaltVon(h) !== inhaltVon(v) && inhaltVon(x) !== inhaltVon(v) && inhaltVon(h) !== inhaltVon(x)) { y.m = Math.max(h.m, x.m || 0) + 1; y.g = GERAET; delete y.hoch; }
+    out.push(y);
+    const alt = v && v.p; if (h.p && x.p && new Set([kan(h.p), kan(x.p), kan(alt)]).size === 3) out.push({ ...(neuer ? x : h), id: uid() }); // dasselbe Bild an zwei Geräten bearbeitet: beide behalten
+  }
+  for (const h of l) if (!von(r, h.id)) { const v = von(b, h.id); if (!v || inhaltVon(h) !== inhaltVon(v)) out.push(h); }
+  return out;
+}
+
+const bilderIn = e => e.flatMap(x => x.p ? [x.p] : x.z ? x.z.flatMap(z => z.b.map(b => b.p)) : []);
+async function hashen(d) {
+  const ref = async s => s ? '#' + [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)))].slice(0, 16).map(x => x.toString(16).padStart(2, '0')).join('') + (s.startsWith('data:image/png') ? '.png' : '.jpg') : null;
+  for (const b of bilderIn(d.e)) if (!REF.has(b)) { const bg = await ref(b.bg); REF.set(b, { bg, png: b.png === b.bg ? bg : await ref(b.png) }); }
+}
+function packe(d, b) { // Bilder nur als Verweis; pro bleibt so, wie es das erste Gerät geschrieben hat
+  const q = P.find(x => x.id === d.pid) || {};
+  return { id: d.id, created: d.created, name: d.name, pro: b && b.pro || { id: q.id, name: q.name, nr: q.nr || '', ort: q.ort || '', quelle: q.quelle },
+    s: { page: d.page || null, pageAt: d.pageAt || null, url: d.url || '' },
+    e: JSON.parse(JSON.stringify(d.e, (k, v) => k === 'p' && v && v.shapes ? { shapes: v.shapes, ...REF.get(v) } : v)) };
+}
+function einsetzen(d, j, bild) { // vorhandene Objekte weiterverwenden, damit offene Ansichten gültig bleiben
+  const liste = (alt, neu) => {
+    const l = neu.map(x => {
+      const a = alt.find(y => y.id === x.id) || {};
+      for (const k in a) if (!(k in x)) delete a[k];
+      for (const k in x) {
+        if (k === 'z' || k === 'b') a[k] = liste(a[k] || [], x[k]);
+        else if (k === 'p') { const r = a.p && REF.get(a.p); if (r && r.bg === x.p.bg && r.png === x.p.png && kan(a.p.shapes) === kan(x.p.shapes)) continue; a.p = { bg: x.p.bg && bild.get(x.p.bg), shapes: x.p.shapes, png: bild.get(x.p.png) || '' }; REF.set(a.p, { bg: x.p.bg, png: x.p.png }); }
+        else a[k] = x[k];
+      }
+      return a;
+    });
+    alt.splice(0, alt.length, ...l); return alt;
+  };
+  j = structuredClone(j); d.name = j.name; Object.assign(d, j.s); liste(d.e, j.e);
+}
+const datei = id => `${ABLAGE}/Daten/${id}.json`;
+async function holen(pfad) { // Inhalt über die Kurzzeit-Adresse, der direkte Weg ist im Browser gesperrt
+  const it = await graph(pfad), r = await fetch(it['@microsoft.graph.downloadUrl'], { cache: 'no-store' });
+  if (!r.ok) throw new Error('Datei nicht lesbar ' + r.status);
+  return [it, r];
+}
+async function schreiben(id, j, etag) { // nur schreiben, wenn sich im Team seit dem Lesen nichts geändert hat
+  const it = await graph(`${datei(id)}:/content${etag ? '' : '?@microsoft.graph.conflictBehavior=fail'}`, { method: 'PUT', headers: { 'Content-Type': 'application/json', ...(etag ? { 'If-Match': etag } : {}) }, body: JSON.stringify(j) });
+  await basisSetzen(id, it.eTag, j);
+}
+async function bilderHolen(j, bild) {
+  for (const b of bilderIn(j.e)) for (const r of [b.bg, b.png]) if (r && !bild.has(r)) {
+    const buf = await (await holen(`${ABLAGE}/Bilder/${r.slice(1)}`))[1].arrayBuffer();
+    bild.set(r, await new Promise((res, rej) => { const f = new FileReader(); f.onload = () => res(f.result); f.onerror = rej; f.readAsDataURL(new Blob([buf], { type: r.endsWith('.png') ? 'image/png' : 'image/jpeg' })); }));
+    bekannt.add(r);
+  }
+}
+async function bilderSchicken(d) {
+  for (const b of bilderIn(d.e)) { const f = REF.get(b); if (f) for (const [r, s] of [[f.bg, b.bg], [f.png, b.png]]) if (r && !bekannt.has(r)) { const bl = dataUrlBlob(s); await graph(`${ABLAGE}/Bilder/${r.slice(1)}:/content`, { method: 'PUT', headers: { 'Content-Type': bl.type }, body: bl }); bekannt.add(r); } }
+  await KV.set('bilder', [...bekannt]);
+}
+const bildSpeicher = d => { const m = new Map(); if (d) for (const b of bilderIn(d.e)) { const r = REF.get(b); if (r) { if (r.bg) m.set(r.bg, b.bg); if (r.png) m.set(r.png, b.png); } } return m; };
+
+let tippt = false; // angefangene Eingabe nicht durch neue Daten stören
+document.addEventListener('input', () => { tippt = true; });
+['change', 'focusout', 'submit'].forEach(a => document.addEventListener(a, () => { tippt = false; }));
+const belegt = id => laeuft || (o && o.id === id && (sk || tippt || document.querySelector('dialog[open]')));
+
+async function abProjekt(id, r, etag, m) {
+  const pid = id.slice(2), b = BA.get(id), d = P.find(x => x.id === pid), kurz = x => ({ id: x.id, name: x.name, nr: x.nr || '', ort: x.ort || '', m: x.m || 0 });
+  if (!d) {
+    if (r) {
+      const da = P.find(x => (x.ali || []).includes(pid) || (r.nr && x.nr === r.nr));
+      if (da) { da.ali = [...new Set([...(da.ali || []), pid])]; await pSpeichern(da); }
+      else { const n = { ...r, quelle: 'hand', sec: null, team: false, used: r.m }; P.push(n); await pSpeichern(n); }
+      await basisSetzen(id, etag, r);
+    }
+    return markeWeg(id, m);
+  }
+  const l = kurz(d), neu = r ? mische(b && b.j, l, r, l.m >= (r.m || 0)) : l;
+  if (kan(neu) !== kan(l)) { Object.assign(d, neu); await pSpeichern(d); }
+  if (r) await basisSetzen(id, etag, r);
+  if (!r || kan(neu) !== kan(r)) await schreiben(id, neu, r && etag);
+  await markeWeg(id, m);
+}
+async function doppelte() { // dieselbe Projektnummer zweimal -> Ordner zusammenlegen
+  for (const a of [...P]) {
+    const g = P.includes(a) && a.nr ? P.filter(x => x.nr === a.nr) : []; if (g.length < 2) continue;
+    const ziel = g.find(x => x.sec) || g[0];
+    for (const w of g) if (w !== ziel) {
+      for (const d of await ordnerVon(w.id)) { d.pid = ziel.id; await tx('ordner', 'readwrite', s => s.put(d)); }
+      ziel.ali = [...new Set([...(ziel.ali || []), w.id, ...(w.ali || [])])]; ziel.ort = ziel.ort || w.ort; ziel.used = Math.max(ziel.used || 0, w.used || 0);
+      await pSpeichern(ziel); await tx('projekte', 'readwrite', s => s.delete(w.id)); P.splice(P.indexOf(w), 1); if (p === w) p = ziel;
+    }
+  }
+}
+async function abOrdner(id, r, etag, m) { // -> true, wenn sich hier etwas geändert hat
+  const oid = id.slice(2), b = BA.get(id), bj = b && b.j;
+  let d = OC.get(oid) || await tx('ordner', 'readonly', s => s.get(oid)); d = d && cache(d); if (d && d.weg) d = null;
+  if (!d) {
+    if (m && m.weg && r && !r.weg && kan(r) === kan(bj)) { await schreiben(id, { id: oid, name: r.name, weg: true }, etag); await markeWeg(id, m); return; }
+    if (!r || r.weg) { if (r) await basisSetzen(id, etag, r); await markeWeg(id, m); return; }
+    const bild = new Map(); await bilderHolen(r, bild);
+    const q0 = r.pro || {}; let q = P.find(x => x.id === q0.id || (x.ali || []).includes(q0.id)) || P.find(x => q0.nr ? x.nr === q0.nr : q0.quelle === 'onenote' && !x.nr && x.name === q0.name);
+    if (!q) { q = { id: q0.id || uid(), name: q0.name || 'Ohne Projekt', nr: q0.nr || '', ort: q0.ort || '', quelle: q0.quelle || 'hand', sec: null, team: false, used: 0 }; P.push(q); }
+    q.used = Math.max(q.used || 0, r.created, ...r.e.map(e => e.m || 0)); await pSpeichern(q);
+    OC.delete(oid); d = cache({ id: oid, pid: q.id, created: r.created, name: r.name, e: [] }); einsetzen(d, r, bild);
+    await tx('ordner', 'readwrite', s => s.put(d)); await basisSetzen(id, etag, r); await markeWeg(id, m);
+    if (m && m.weg) toast(`„${d.name}“ wurde inzwischen an einem anderen Gerät geändert und bleibt erhalten`, 6000);
+    return true;
+  }
+  let l, neu, anders = false;
+  const bild = new Map();
+  for (;;) {
+    await hashen(d); bildSpeicher(d).forEach((v, k) => bild.set(k, v));
+    if (bilderIn(d.e).some(x => !REF.has(x))) continue;
+    d.e.forEach(e => { if (!e.g) e.g = GERAET; });
+    l = packe(d, bj);
+    if (r && r.weg) { if (kan(l) === kan(bj)) { if (belegt(oid)) throw SPAETER; d.weg = true; await tx('ordner', 'readwrite', s => s.delete(oid)); await basisSetzen(id, etag, r); return true; } neu = l; break; } // dort gelöscht, hier noch geändert: bleibt
+    neu = r ? mische(bj, l, r, true) : l;
+    if (kan(neu) === kan(l)) break;
+    await bilderHolen(neu, bild);
+    if (belegt(oid)) throw SPAETER;
+    if (d.weg || bilderIn(d.e).some(x => !REF.has(x)) || kan(packe(d, bj)) !== kan(l)) { if (d.weg) return; continue; } // während des Ladens weitergearbeitet
+    einsetzen(d, neu, bild); anders = true; await tx('ordner', 'readwrite', s => s.put(d)); break;
+  }
+  if (r && !r.weg) await basisSetzen(id, etag, r);
+  if (!r || r.weg || kan(neu) !== kan(r)) {
+    await bilderSchicken(d);
+    await hashen(d); neu = packe(d, r && !r.weg ? r : bj); // was inzwischen dazukam, geht gleich mit; fehlende Bilder kommen beim nächsten Lauf
+    if (bilderIn(neu.e).some(x => (x.bg && !bekannt.has(x.bg)) || (x.png && !bekannt.has(x.png)))) throw SPAETER;
+    await schreiben(id, neu, r && etag);
+  }
+  await markeWeg(id, m);
+  return anders;
+}
+
+const SPAETER = new Error('später'), stAb = { t: '' };
+let abLauf = null, abUhr = 0;
+const bald = (ms = 2500) => { clearTimeout(abUhr); abUhr = setTimeout(abgleich, ms); };
+function abgleich() { if (!abLauf) abLauf = abgleichen().finally(() => { abLauf = null; netState(); }); netState(); return abLauf; }
+async function abgleichen() {
+  if (!navigator.onLine || laeuft) return;
+  let anders = false, blatt = false, wieder = false;
+  try {
+    if (!await KV.get('refresh')) throw new Error('LOGIN');
+    const fern = new Map(); let url = `${ABLAGE}/Daten:/children?$select=name,eTag&$top=999`;
+    try { while (url) { const r = await graph(url); r.value.forEach(f => { if (/^[op]-\w+\.json$/.test(f.name)) fern.set(f.name.slice(0, -5), f.eTag); }); url = r['@odata.nextLink']; } }
+    catch (e) { if (!/^Graph 404/.test(e.message)) throw e; } // Ablage gibt es noch nicht
+    const mk = new Map((await tx('marke', 'readonly', s => s.getAll())).map(m => [m.id, m])), dran = new Set(mk.keys());
+    fern.forEach((t, id) => { if (!BA.has(id) || BA.get(id).etag !== t) dran.add(id); });
+    BA.forEach((b, id) => { if (!fern.has(id) && !b.j.weg) dran.add(id); }); // Datei in Teams gelöscht: wird wiederhergestellt
+    for (const id of [...dran].sort((a, b) => (a[0] === 'p' ? 0 : 1) - (b[0] === 'p' ? 0 : 1))) {
+      if (id[0] === 'o' && belegt(id.slice(2))) { wieder = true; continue; }
+      try {
+        let r = null, etag = null; const b = BA.get(id);
+        if (fern.has(id)) { if (b && b.etag === fern.get(id)) { r = b.j; etag = b.etag; } else { const [it, x] = await holen(datei(id)); r = await x.json(); etag = it.eTag; } }
+        if (id[0] === 'p') { await abProjekt(id, r, etag, mk.get(id)); if (!b || b.j !== r) anders = true; }
+        else if (await abOrdner(id, r, etag, mk.get(id))) { anders = true; if (o && o.id === id.slice(2)) blatt = true; }
+      } catch (e) {
+        if (e === SPAETER || /^Graph (409|412)/.test(e.message)) wieder = true; // gerade von einem anderen Gerät geschrieben
+        else throw e;
+      }
+    }
+    await doppelte(); stAb.t = '';
+  } catch (e) { stAb.t = e.message === 'LOGIN' ? 'LOGIN' : e.message === 'Kein Netz' || e instanceof TypeError ? 'Netz' : e.message; laserLog('Abgleich: ' + e.message); }
+  if (anders) {
+    malProjekte(); if (p) os = await ordnerVon(p.id);
+    if (o && o.weg) { o = null; blatt = true; toast('Dieser Ordner wurde an einem anderen Gerät gelöscht', 5000); if (seite === 'b' && !breit()) zurueck(); }
+    else if (blatt) toast('Von einem anderen Gerät aktualisiert');
+    if (blatt && seite !== 'e') blattNeu();
+  }
+  if (seite !== 'e') { malOrdner(); if (o && $('#sub')) $('#sub').innerHTML = subText(); }
+  if (wieder) bald(4000);
+}
+function blattNeu() { // neu zeichnen, ohne das aktive Feld und die Stelle zu verlieren
+  const wo = x => { const D = x && x.dataset, k = D && ['k', 'w', 'tx', 'kf', 'x', 'name', 'ans'].find(a => a in D), e = k && x.closest('#blatt .e'), r = e && x.closest('tr'); return e ? `[data-e="${e.dataset.e}"] ${r ? `[data-r="${r.dataset.r}"] ` : ''}[data-${k}="${D[k]}"]` : null; };
+  const z = wo(zielDa()), f = wo(document.activeElement), b = $('#blatt'), y = b.scrollTop, quer = [...document.querySelectorAll('.tlr')].map(t => t.scrollLeft);
+  malBlatt(); b.scrollTop = y; document.querySelectorAll('.tlr').forEach((t, i) => { t.scrollLeft = quer[i] || 0; });
+  const fe = f && document.querySelector(f); if (fe) fe.focus({ preventScroll: true });
+  const ze = z && document.querySelector(z); if (ze) aktiv(ze);
 }
 
 // ---------- Einstellungen ----------
@@ -779,21 +1004,18 @@ async function malEinstellungen() {
   $('#blatt').innerHTML = `<div class="sph"><h1>Einstellungen</h1>${breit() ? '<button class="btn sec" id="ezu">Schließen</button>' : ''}</div>
     <section class="e"><label>Aufmaß von<input id="sname" value="${esc(settings.name)}"></label>
       <label>Einheit bei Tastatur und Nedo<select id="sunit">${[['auto', 'automatisch (Komma unter 30 = Meter, sonst mm)'], ['mm', 'immer mm'], ['cm', 'immer cm'], ['m', 'immer Meter']].map(([k, l]) => `<option value="${k}" ${settings.unit === k ? 'selected' : ''}>${l}</option>`).join('')}</select></label></section>
-    <section class="e"><h2>Teams und OneNote</h2><p class="sub">${!settings.clientId ? 'Noch nicht eingerichtet, es fehlt die Anwendungs-ID.' : rt ? 'Angemeldet' : 'Nicht angemeldet'}${at ? ', Projekte vom ' + new Date(at).toLocaleString('de-DE') : ''}</p>
-      <div class="zeile"><button class="btn" id="login">Anmelden</button><button class="btn sec" id="proj">Projekte laden</button><button class="btn sec" id="alles">Alles hochladen</button><button class="btn sec" id="logout">Abmelden</button></div>
-      <label>Anwendungs-ID<input id="scid" value="${esc(settings.clientId)}" placeholder="00000000-0000-0000-0000-000000000000"></label>
-      <p class="sub">Umleitungs-URI (Single-Page-Anwendung): ${esc(redirectUri())}</p></section>
+    <section class="e"><h2>Teams und OneNote</h2><p class="sub">${rt ? 'Angemeldet' + (settings.konto ? ' als ' + esc(settings.konto) : '') : 'Nicht angemeldet. Ohne Anmeldung bleiben Aufmaße nur auf diesem Gerät.'}${stAb.t && stAb.t !== 'LOGIN' && stAb.t !== 'Netz' ? ', Abgleich: ' + esc(stAb.t) : ''}${at ? ', Projekte vom ' + new Date(at).toLocaleString('de-DE') : ''}</p>
+      <div class="zeile"><button class="btn" id="login">Anmelden</button><button class="btn sec" id="proj">Projekte laden</button><button class="btn sec" id="alles">Alles in OneNote ablegen</button><button class="btn sec" id="logout">Abmelden</button></div></section>
     <section class="e"><h2>Messgeräte</h2><p class="sub">Bosch: messen, der Wert kommt von selbst. Solaflex: ausziehen und Taste drücken. Nedo: als Tastatur koppeln.</p>
       <button class="btn sec" id="lall">Alle Bluetooth-Geräte anzeigen</button><pre class="log" id="laserlog">${esc(laser.log.join('\n')) || '–'}</pre></section>`;
   const an = (id, ev, f) => { const el = $('#' + id); if (el) el[ev] = f; };
   an('ezu', 'onclick', zurueck);
   an('sname', 'onchange', e => { settings.name = e.target.value.trim(); saveSettings(); });
   an('sunit', 'onchange', e => { settings.unit = e.target.value; saveSettings(); });
-  an('scid', 'onchange', e => { settings.clientId = e.target.value.trim(); saveSettings(); });
-  an('login', 'onclick', login);
-  an('proj', 'onclick', async () => { if (!settings.clientId) return toast('Es fehlt die Anwendungs-ID'); await refreshProjects(); });
-  an('alles', 'onclick', () => settings.clientId ? alleHochladen(true) : toast('Es fehlt die Anwendungs-ID'));
-  an('logout', 'onclick', async () => { await KV.set('refresh', null); auth.access = null; malEinstellungen(); });
+  an('login', 'onclick', () => login());
+  an('proj', 'onclick', () => refreshProjects());
+  an('alles', 'onclick', () => alleHochladen(true));
+  an('logout', 'onclick', async () => { await KV.set('refresh', null); auth.access = null; settings.konto = ''; await saveSettings(); stAb.t = 'LOGIN'; netState(); malEinstellungen(); });
   an('lall', 'onclick', () => laserConnect(true));
 }
 
@@ -801,8 +1023,14 @@ async function malEinstellungen() {
 let installEvt = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; malProjekte(); });
 window.addEventListener('appinstalled', () => { installEvt = null; toast('App installiert'); malProjekte(); });
-function netState() { const on = navigator.onLine, s = $('#stNet'); s.textContent = on ? 'online' : 'ohne Netz'; s.className = 'pill ' + (on ? 'on' : 'busy'); }
-window.addEventListener('online', async () => { netState(); await refreshProjects(true); alleHochladen(); });
+function netState() {
+  const s = $('#stNet'), t = !navigator.onLine || stAb.t === 'Netz' ? 'ohne Netz' : stAb.t === 'LOGIN' ? 'Anmelden' : abLauf ? 'gleicht ab…' : stAb.t ? 'Abgleich gestört' : 'abgeglichen';
+  s.textContent = t; s.className = 'pill ' + (t === 'abgeglichen' || t === 'gleicht ab…' ? 'on' : 'busy');
+}
+$('#stNet').onclick = () => { if (stAb.t === 'LOGIN') { if (sk) toast('Erst die Zeichnung mit „Fertig“ schließen'); else login(); } else { if (stAb.t && stAb.t !== 'Netz') toast(stAb.t, 6000); abgleich(); } };
+setInterval(() => { if (!document.hidden && stAb.t !== 'LOGIN') abgleich(); }, 30000);
+document.addEventListener('visibilitychange', () => { if (stAb.t !== 'LOGIN') abgleich(); }); // beim Weglegen noch sichern, beim Zurückkommen holen
+window.addEventListener('online', async () => { netState(); await refreshProjects(true); await abgleich(); alleHochladen(); });
 window.addEventListener('offline', netState);
 window.addEventListener('resize', kopf);
 $('#btnBack').onclick = zurueck;
@@ -813,12 +1041,18 @@ $('#such').oninput = malProjekte;
 (async () => {
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); // Browser soll Aufmaße nicht aufräumen
-  netState(); await loadSettings();
+  await loadSettings(); bekannt = new Set((await KV.get('bilder')) || []);
+  (await tx('basis', 'readonly', s => s.getAll())).forEach(b => BA.set(b.id, b)); (await tx('marke', 'readonly', s => s.getAll())).forEach(m => marken.add(m.id));
   P = await tx('projekte', 'readonly', s => s.getAll());
   const n = await umziehen();
   if (n) P = await tx('projekte', 'readonly', s => s.getAll());
   malProjekte(); malOrdner(); malBlatt(); kopf();
   if (n) toast(n + (n === 1 ? ' Aufmaß' : ' Aufmaße') + ' in den neuen Aufbau übernommen', 5000);
   await handleRedirect();
-  if (navigator.onLine) { await refreshProjects(true); alleHochladen(); }
+  if (!await KV.get('refresh')) stAb.t = 'LOGIN';
+  netState(); if (!navigator.onLine) return;
+  try { if (stAb.t !== 'LOGIN') await getToken(); }
+  catch (e) { if (e.message === 'LOGIN') { stAb.t = 'LOGIN'; netState(); if (settings.konto && seite === 'p') return login(true); } } // Microsoft hat gerade geantwortet, also ist wirklich Netz da
+  if (stAb.t === 'LOGIN') return;
+  await refreshProjects(true); await abgleich(); alleHochladen();
 })();
